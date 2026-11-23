@@ -1,13 +1,10 @@
 """Export format handlers.
 
 This package provides functions for exporting session data to various formats
-including DuckDB databases, JSON files, and HTML archives.
+as HTML archives and Markdown. The warehouse is not an export format: it is
+built from the lake by `ccutils warehouse build` (`ccutils.warehouse`).
 """
 
-from .duckdb_archive import (
-    generate_duckdb_archive,
-    generate_json_archive,
-)
 from .html import (
     CSS,
     JS,
@@ -44,8 +41,6 @@ from .markdown import (
 
 __all__ = [
     # DuckDB archive
-    "generate_duckdb_archive",
-    "generate_json_archive",
     # HTML generation
     "CSS",
     "JS",

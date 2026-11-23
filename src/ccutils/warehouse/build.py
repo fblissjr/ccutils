@@ -1,7 +1,7 @@
 """The warehouse 2.0 build: discover, plan, stage, merge, check, commit.
 
 One call is one row of `etl.build`. The steps, and why each is shaped the
-way it is, are in docs/WAREHOUSE_V2.md, "The CDC pipeline". In short:
+way it is, are in docs/WAREHOUSE.md, "The CDC pipeline". In short:
 
     discover   every adapter lists its units with a fingerprint
     plan       units are sorted against `etl.source_unit`
@@ -21,7 +21,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
-from ccutils.etl.utils import fetch_scalar
+from ccutils.warehouse.sql import fetch_scalar
 from ccutils.warehouse import ddl, load
 from ccutils.warehouse.cdc import Build, Plan, Unit, batches, plan_units, registered, unit_rows, utcnow
 

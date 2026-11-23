@@ -16,7 +16,7 @@ scratch/
 .venv/
 
 # Tool data outputs -- real transcript data must NEVER be committed.
-# These are the exact shapes run_v15_etl / the HTML+JSON exporters emit.
+# These are the shapes the lake, the warehouse and the exporters emit.
 *.duckdb
 *.duckdb.wal
 *.parquet

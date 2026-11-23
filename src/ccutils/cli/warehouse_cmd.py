@@ -1,7 +1,7 @@
 """`ccutils warehouse build` -- the warehouse: both harnesses in one star schema.
 
 EXPERIMENTAL and outside semver: the command and the schema may change
-before they are declared stable. Design: docs/WAREHOUSE_V2.md.
+before they are declared stable. Design: docs/WAREHOUSE.md.
 
 The warehouse is built from the lake and from nothing else. `ccutils lake
 all` archives this machine's harnesses into it; `--archive` here does that
@@ -25,7 +25,7 @@ from ..warehouse import ddl, vocab
 from ..warehouse.sources.antigravity import AntigravityAdapter
 from ..warehouse.sources.claude_code import ClaudeCodeAdapter
 from .lake_cmd import mirror
-from .utils import default_lake_root, default_warehouse_output
+from .utils import default_lake_root, default_warehouse_output, require_reachable
 
 _EXPERIMENTAL = "EXPERIMENTAL: the warehouse schema may change and is not covered by semver."
 
@@ -81,6 +81,10 @@ def build_cmd(output, lake_base, harnesses, no_thinking, batch_mb, archive, mach
     output = output or default_warehouse_output()
     lake_base = lake_base or default_lake_root()
     wanted = set(harnesses) or set(vocab.HARNESSES)
+    # Before the lake is touched: an archive pass that succeeded and a build
+    # that then could not write would leave the two out of step for no reason.
+    require_reachable(lake_base, "The lake base")
+    require_reachable(output, "The warehouse directory")
 
     lake_failed = False
     if archive:

@@ -4,7 +4,7 @@
 Fixtures use the measured transcript shape (tests/helpers_warehouse.py), and
 every build here mirrors them into a lake first: the adapter reads the
 archive, never the projects directory. Each class holds one thing the adapter
-settles, named in docs/WAREHOUSE_V2.md, and says what breaks if it is deleted.
+settles, named in docs/WAREHOUSE.md, and says what breaks if it is deleted.
 """
 
 import json

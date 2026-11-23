@@ -328,9 +328,10 @@ def curate_projects(projects):
 def project_folder_for(session_file: Path) -> Path:
     """The project directory a transcript belongs to.
 
-    Python mirror of etl/utils.py::project_dir_sql -- keep in sync; this is
-    the ONE Python copy (``find_all_sessions`` and the lake's partition slug
-    both call it). Cut at the LAST "subagents" segment each pass (a grouping
+    The one copy of the project-boundary rule for the render formats
+    (``find_all_sessions`` calls it; its SQL mirror went with the v1
+    warehouse). The warehouse does not use it: a unit's project directory is
+    the first segment of its path below the projects directory. Cut at the LAST "subagents" segment each pass (a grouping
     dir may sit below it -- workflow agents live in
     ``subagents/workflows/<id>/``) and loop for nested delegation.
     """
@@ -356,8 +357,8 @@ def find_all_sessions(
     Sessions are sorted by modification time (most recent first) within each project.
     Projects are sorted by their most recent session.
 
-    Project attribution mirrors the warehouse's ``project_dir_sql``
-    (etl/utils.py): the file's parent directory, walking up past any
+    Project attribution is ``project_folder_for``: the file's parent
+    directory, walking up past any
     ``<seg>/subagents`` layers. Subagent files live at
     ``<project>/<parent-uuid>/subagents/agent-*.jsonl`` -- grouping by
     bare parent dir would lump every subagent across all projects into a

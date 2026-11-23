@@ -2,21 +2,13 @@
 
 Last updated: 2026-11-23
 
-> **Status: PROPOSED.** Phase 0 is built: the harness-generic lake runner
-> and the Antigravity lake source, shipped as the EXPERIMENTAL `ccutils lake`
-> command, outside semver. The first slice of phase 1 is built too
-> (`--decode`: a derived tree and views, read by field number). Everything
-> after that is a plan, scheduled in
-> `docs/ROADMAP.md` under "Harnesses beyond Claude Code", and it rides on the
-> Tier 2 rewrite in `docs/ETL_ARCHITECTURE.md` (1.3.0) rather than on today's
-> staging.
->
-> **2026-11-20:** the owner has directed that no harness be modelled alone
-> and that the unified schema can be net new. A unified analysis of both
-> harnesses comes before phases 2 to 4, and it may replace them:
-> `docs/UNIFIED_ANALYSIS_PLAN.md`. The neutral-staging sketch below was
-> drawn before either harness was measured against the other; it is an
-> input to that analysis.
+> **Status: the principles stand; the phase plan is superseded.** The lake
+> runner and both lake sources are built (`ccutils lake`). Phases 2 to 4
+> below, the neutral staging and the harness-blind tables, were built net
+> new on 2026-11-23 as the warehouse (`docs/WAREHOUSE.md`), and the v1 star
+> schema they were going to be grafted onto was removed the same day. Read
+> this document for why Tier 1 is native and neutrality starts at Tier 2,
+> and `docs/WAREHOUSE.md` for what exists.
 
 ccutils was built around one harness, Claude Code, and its Tier 1 and staging
 assume Claude Code JSONL in about twenty places: line-delimited text, the
@@ -28,12 +20,6 @@ repeat the assume-instead-of-measure failure `docs/JSONL_CONTRACT.md` exists
 to prevent. Antigravity makes the point: its transcripts are SQLite files of
 protobuf blobs, not lines. Other candidates are Cowork's `audit.jsonl`,
 Claude.ai exports, and plain Gemini CLI chats.
-
-> **2026-11-23:** that analysis started and went through to a build.
-> Warehouse 2.0 (`docs/WAREHOUSE_V2.md`) is the neutral staging and the
-> harness-blind tables this document sketched, built net new beside the v1
-> schema. Phases 2 to 4 below are superseded by it, except that Claude Code
-> is still read in place and not from a lake.
 
 ## Principles
 
@@ -75,7 +61,7 @@ Claude.ai exports, and plain Gemini CLI chats.
 Tier 0  native store             Claude Code JSONL | Antigravity SQLite+protobuf | ...
 Tier 1  lake, per harness        <base>/machine=<name>/<harness>/...   byte-faithful mirror + envelope
 Tier 2  shaped staging           neutral stg_* (with `harness`) + harness-specific stg_*
-Tier 3  dims and facts           read staging only (ETL_ARCHITECTURE rule 1)
+Tier 3  dims and facts           read staging only (docs/WAREHOUSE.md, rule 1)
 Tier 4  views
 ```
 

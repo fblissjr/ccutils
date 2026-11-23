@@ -9,7 +9,7 @@ from __future__ import annotations
 import duckdb
 import pytest
 
-from ccutils.etl.utils import fetch_scalar
+from ccutils.warehouse.sql import fetch_scalar
 
 
 @pytest.fixture

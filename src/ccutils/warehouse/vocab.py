@@ -5,7 +5,7 @@ Two harnesses name different tools for the same act (`Read` and `view_file`,
 `assistant` entry and a `PLANNER_RESPONSE` step). The neutral names live
 here, as data, so a loader never branches on a harness and a new tool is one
 line. Each tool list was read off the corpus it describes
-(docs/WAREHOUSE_V2.md, "What was measured"); a name that is not listed is
+(docs/WAREHOUSE.md, "What was measured"); a name that is not listed is
 `other`, never NULL, so an unmapped tool is visible in a GROUP BY.
 
 The native name always stays on the row beside the neutral one.

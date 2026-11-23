@@ -41,9 +41,47 @@ def default_warehouse_output():
     Home-anchored like the two above and apart from both: a warehouse 2.0
     file spans every project of every machine in the lake, so it must never
     land in a working tree, and deleting it to rebuild must not touch the
-    lake it is built from or the v1 archive.
+    lake it is built from or a rendered archive.
     """
     return Path.home() / ".ccutils" / "warehouse"
+
+
+def require_reachable(path: Path, what: str) -> None:
+    """Refuse a path that sits behind a symlink whose target is not there.
+
+    The lake and the warehouse may live on another volume behind a symlink.
+    With the volume unmounted the link dangles, and creating a directory
+    through it fails as "File exists", which says nothing. This says what is
+    wrong, before anything is written. A path that simply does not exist yet
+    is fine: it is created.
+    """
+    for candidate in (path, *path.parents):
+        if candidate.is_symlink() and not candidate.exists():
+            raise click.ClickException(
+                f"{what} is behind a symlink whose target is not there: {candidate} -> "
+                f"{candidate.readlink()}. Is the volume mounted? Nothing was written."
+            )
+        if candidate.exists():
+            return
+
+
+RENDER_FORMATS = ("html", "markdown")
+# Removed with the v1 warehouse. Not aliases: each exits 2 and says what
+# builds a warehouse now, because a removed name must never redirect silently.
+_REMOVED_FORMATS = ("duckdb", "json", "both")
+
+
+def render_format(ctx, param, value):
+    """Validate `--format` for the conversion commands."""
+    if value in _REMOVED_FORMATS:
+        raise click.UsageError(
+            f"`--format {value}` was removed with the v1 warehouse. Conversion renders transcripts "
+            "(html, markdown); the warehouse is built from the lake by `ccutils warehouse build` "
+            "(docs/WAREHOUSE.md)."
+        )
+    if value not in RENDER_FORMATS:
+        raise click.BadParameter(f"{value!r} is not one of: {', '.join(RENDER_FORMATS)}.")
+    return value
 
 
 def warn_private_best_effort():

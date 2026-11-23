@@ -14,15 +14,8 @@ from pathlib import Path
 import pytest
 
 from ccutils import provenance
-from ccutils.etl import lineage
 
 SRC = Path(provenance.__file__)
-
-
-def test_lineage_reexports_the_same_allow_list():
-    # Two copies of the allow-list is the drift this module exists to prevent.
-    assert lineage._RECORD_SOURCES is provenance._RECORD_SOURCES
-    assert lineage.record_source_label is provenance.record_source_label
 
 
 def test_provenance_imports_nothing_from_the_warehouse_layers():

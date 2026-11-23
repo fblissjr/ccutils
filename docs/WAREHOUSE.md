@@ -1,39 +1,35 @@
-# Warehouse 2.0: one star schema for Claude Code and Antigravity
+# The warehouse: one star schema for Claude Code and Antigravity
 
 last updated: 2026-11-23
 
-> **Status: EXPERIMENTAL, slices 1 to 4 built** on the branch
-> `feat/warehouse-v2`. The owner started this on 2026-11-23 ("implement our
-> ETL for warehouse 2.0 that is agy+claude", with no foreign keys), which is
-> the unified phase `docs/UNIFIED_ANALYSIS_PLAN.md` planned. This document is
-> that phase's schema proposal, the form of the build and the decisions for
-> the owner. The command and the schema are outside semver until declared
-> stable, and the v1 star schema (`docs/STAR_SCHEMA.md`) is untouched. It has
-> been built from one machine's data only.
+> **Status: EXPERIMENTAL, built, on the branch `feat/warehouse-v2`.** This is
+> the only warehouse. The v1 star schema, its ETL, its audit and its guide
+> were removed on 2026-11-23 on the owner's decision ("v2 replaces v1. v1 is
+> gone."). The command and the schema are outside semver until declared
+> stable. It has been built from one machine's data only.
 
-Code: `src/ccutils/warehouse/`. Command: `ccutils warehouse build`. The DDL
-is the ground truth for columns (`warehouse/ddl.py`); this document says why
-each object exists and how the pipeline keeps it right.
+Code: `src/ccutils/warehouse/`. Commands: `ccutils lake`, `ccutils warehouse
+build`. The DDL is the ground truth for columns (`warehouse/ddl.py`); this
+document says why each object exists and how the pipeline keeps it right.
 
 ## What was measured before anything was drawn
 
-The plan's rule was that no harness is modelled alone. Both harnesses were
-measured on one machine on 2026-11-23, Claude Code from the raw transcripts
-and Antigravity from the lake's decoded tree. The scripts are in the
-local-only `internal/unified_analysis_2026-11-23/`, and the counts with their
-conditions are in `CHANGELOG.md` under "Unified analysis, first machine".
-What they found is in the two contract documents as claims
+No harness was to be modelled alone (`docs/UNIFIED_ANALYSIS_PLAN.md`). Both
+were measured on one machine on 2026-11-23, Claude Code from the raw
+transcripts and Antigravity from the lake's decoded tree. The scripts are in
+the local-only `internal/unified_analysis_2026-11-23/`, and the counts with
+their conditions are in `CHANGELOG.md` under "Unified analysis, first
+machine". What they found is in the two contract documents as claims
 (`docs/JSONL_CONTRACT.md` claims 14 to 18, `docs/ANTIGRAVITY_CONTRACT.md`
-claims 21 to 24). Not measured: the second machine. Its Claude Code
-transcripts and its lake are not on the machine this was written on, so every
-rate here is one machine's and the design rests only on what both harnesses
-state structurally.
+claims 21 to 24). Not measured: the second machine. Every rate here is one
+machine's, and the design rests only on what both harnesses state
+structurally.
 
 The correspondence, as it was settled:
 
 | Concept | Claude Code | Antigravity | In the warehouse |
 |---|---|---|---|
-| Machine | not stated | a directory of the lake | part of every session's identity; read from the lake path, or named by the build for a source read in place |
+| Machine | not stated | a directory of the lake | part of every session's identity, read from the lake path for both harnesses |
 | Unit of work | a transcript file, root or agent | a conversation, root or child | `dim_session`, one row each |
 | Session identity | the file's place under the projects directory: neither the uuid nor the agent id is unique alone (JSONL claims 14, 15) | the conversation id (contract claim 2) | `session_key` over machine, harness and the native id |
 | Subagent | a file under its parent; depth and parent agent in the sidecar | parent and depth stated by the child | stated parent, root and depth on `dim_session`; the edge is a view |
@@ -59,29 +55,59 @@ Tier 4  views              whatever depends on rows another unit holds, and roll
 etl.*   control            builds, steps, and one watermark row per source unit
 ```
 
+**The warehouse is built from the lake and from nothing else.** Both
+harnesses' own stores lose data: Antigravity prunes and empties
+conversations, and Claude Code removes a session's transcript while its
+agents' files stay (JSONL claim 15). So each has a lake source that archives
+it, and the warehouse reads the archive. That is also what puts a second
+machine's sessions in one warehouse: its `machine=<name>` directory is copied
+into the base. One source per harness means one code path; reading Claude
+Code in place as well would be a second one to keep right.
+
 The unified layer is tables an ETL build writes, not views over the lake.
-The reason is the reader: an agent given one DuckDB file and a guide, scoped
-to named projects, cannot be handed a lake that spans the machine.
+The reason is the reader: an agent given one DuckDB file, scoped to named
+projects, cannot be handed a lake that spans the machine.
 
-An adapter per harness turns its source into the same `stg.*` tables and
-nothing else. Everything after staging is harness-blind: one loader per
-table, reading staging only (`docs/ETL_ARCHITECTURE.md` rules 1 and 2).
-Harness vocabulary (tool categories, event kinds) is declared data in the
-adapter, not logic in a loader.
+An adapter per harness turns its lake into the same `stg.*` tables and
+nothing else (`warehouse/sources/`, which states the contract). Everything
+after staging is harness-blind: one loader per table. Harness vocabulary
+(tool categories, event kinds) is declared data (`warehouse/vocab.py`), not
+logic in a loader.
 
-Claude Code is read in place from the projects directory for now, through
-the same line relation (`unit, line_no, raw`) a Claude Code lake would give.
-Antigravity is read from the lake's decoded tree through the
-`antigravity_*` views, which stay the one place that decides which archived
-row is a step and where its text was read from. The adapter opens the lake
-and never the data root. It reads every machine in the lake base whose
-decoded tree is at the current format; one that is not is skipped whole and
-named, and nothing of it is marked missing.
+- **Claude Code** (`ccutils lake claude_code`): every transcript line as
+  bytes with its physical line number, each agent's sidecar, and what the
+  lake run saw of each working directory's repository (below). A transcript
+  that got shorter or was rewritten is superseded whole; lines are never
+  carried forward one by one, which would leave a unit holding lines of two
+  conversations.
+- **Antigravity** (`ccutils lake antigravity --decode`): read through the
+  `antigravity_*` views, which stay the one place that decides which
+  archived row is a step and where its text was read from. A machine whose
+  decoded tree is missing or older than the current format is skipped whole
+  and named. Conversations are discovered from the index and from the lake
+  manifest, because neither is complete (contract claim 24).
 
-Conversations are discovered from the index and from the lake manifest,
-because neither is complete (contract claim 24): one the index lists and the
-lake never read is a session with no events, and one the lake holds and the
-index does not list is a session of kind `unknown` with its events.
+## Rules for adding to it
+
+These decide where a new table, view or loader belongs. They were written
+for the v1 schema after it broke each of them; this warehouse was born
+conforming.
+
+1. **A loader reads staging, never another table.** Not another fact, not a
+   dimension consulted to resolve a key. Reading another fact creates a
+   dependency that is invisible in the schema and enforced only by loader
+   order. Extraction happens once, in the adapter that fills staging.
+2. **A fact computes its own keys**, inline from the natural key, with the
+   one formula in `warehouse/keys.py`. A fact may then reference a row that
+   does not exist yet; that is declared (`ddl.RELATIONSHIPS`), not hidden.
+3. **An object earns its existence by encoding something a consumer would
+   get wrong**, never by saving a join. No view carries an `ORDER BY`.
+
+And one that decides storage: **a value that depends on rows another unit
+holds is a view, never a stored column.** A unit can load before the unit
+that explains it (an agent before its parent, a session before the
+conversation that states its repository), so a stored copy would depend on
+load order. A session's project is the worked example.
 
 ## Identity and keys
 
@@ -187,26 +213,31 @@ either `required` or `optional`:
 
 ## The CDC pipeline
 
-Change is captured at two grains. A source unit says whether anything has to
-be read at all; a row's hash says what changed inside it.
+Change is captured twice, and both times at two grains.
 
-1. **Discover.** Each adapter lists its units with a fingerprint.
-   Claude Code: one unit per transcript file, fingerprinted on the size and
-   mtime of the file and of its sidecar, so an agent that grows under an
-   unchanged parent is its own changed unit. Antigravity: one unit per
+**Into the lake** (`parsers/lake.py`). A lake unit is skipped when the stat
+of every file it reads and the source's lake format version are unchanged.
+What the harness deleted is kept and marked; what it rewrote is superseded.
+
+**Into the warehouse.** A source unit says whether anything has to be read at
+all; a row's hash says what changed inside it.
+
+1. **Discover.** Each adapter lists its units with a fingerprint. Claude
+   Code: one unit per transcript, fingerprinted on what the lake last wrote
+   for it and whether its source is gone. Antigravity: one unit per
    conversation per machine, fingerprinted on what the decoded tree was
-   derived from, its format version, and a hash of the conversation's index
-   row, so a retitled or re-parented conversation is a change.
+   derived from, its format version, and the conversation's index row, so a
+   retitled or re-parented conversation is a change. A fingerprint must not
+   move when nothing did: the lake's own run status is not part of it.
 2. **Plan.** Fingerprints are compared with `etl.source_unit`. A unit is
-   `new`, `changed`, `reprocess` (the adapter's `EXTRACTOR_VERSION` or the
+   `new`, `changed`, `reprocess` (the adapter's `extractor_version` or the
    thinking setting differs from what loaded it), `unchanged`, or `missing`
-   (was loaded, no longer discovered). A hash guards content and nothing
+   (was loaded, no longer in the lake). A hash guards content and nothing
    derived from it, which is why the extractor version is part of the
    watermark: a widened reading reaches rows whose source never changed.
-3. **Stage.** Units to load are cut into batches bounded by source bytes.
-   A batch is staged whole: the unit's entire current content, not a tail.
-   Antigravity mutates steps in place and Claude Code replays and rewrites,
-   so an offset watermark would be wrong for both.
+3. **Stage.** Units to load are cut into batches bounded by what they take in
+   memory (an adapter can say; Claude Code reads it from the Parquet footer).
+   A unit is staged whole, never a tail: both harnesses rewrite history.
 4. **Merge.** Per table, one row per natural key, in one transaction per
    batch: update where `hash_diff` differs (which also revives a soft-deleted
    row), insert what is new, and soft-delete rows that belong to the batch's
@@ -220,24 +251,53 @@ be read at all; a row's hash says what changed inside it.
    is itself a row (`etl.build_step.status = 'retried'`), because a batch
    that only loads unit by unit is a defect a successful build would
    otherwise hide.
-6. **Missing units.** A unit that is no longer discovered keeps every row.
-   Its watermark and its `dim_session.source_present` say the source is
-   gone. Three states are never conflated: `is_deleted` (this reading of the
-   unit no longer produces the row), `source_present = false` (the harness
-   dropped it and the archive kept it), and a unit marked `missing`.
+6. **Units that left the lake.** They keep every row. Three states are never
+   conflated: `is_deleted` (this reading of the unit no longer produces the
+   row; an Antigravity branch the user reverted ends up here),
+   `source_present = false` (the harness dropped it and the archive kept
+   it), and a unit marked `missing`.
 
 Once per build, after the batches, `dim_tool` and `dim_model` re-derive
 their columns for every row from the row's own name, so a change to the
-vocabulary reaches tools no changed unit mentions. It writes only rows whose
-derived values differ.
+vocabulary reaches tools no changed unit mentions.
 
 Run metadata is `etl.build` (one invocation) and `etl.build_step` (one batch
 step or table merge, with rows read, inserted, updated and soft-deleted, each
 taken from the statement that did it). Every row carries `etl_build_id`,
 `created_at` and `last_updated_at`, so "what changed since build X" is a
 filter, and a build that found nothing new stages no unit and merges no
-table. That is the gate from the v1 roadmap's incremental item, and
-`tests/test_warehouse_cdc.py` holds it.
+table. `tests/test_warehouse_cdc.py` holds that.
+
+`ccutils warehouse build --archive` runs the lake for this machine first and
+then builds, so one command reads only what changed at both stages.
+
+## The repository read
+
+A Claude Code transcript states a working directory and no repository, and
+most sessions are started inside a repository, not at its root, so the
+directory's name is the wrong project. Which repository a directory was in
+can only be read on the machine that has it, and only while it is there. So
+the Claude Code lake run looks, once per directory, and archives what it saw
+(`workspace.parquet`). The warehouse reads the archived observation; it
+never looks at a directory itself.
+
+The directory comes from a transcript, which is untrusted input, so the look
+(`parsers/claude_code/git_observe.py`) is built for that:
+
+- Nothing is executed. No `git`, no subprocess: a repository's own
+  configuration can make `git` run commands.
+- Two files are read, by name, inside a directory named `.git`: `config` and
+  `HEAD`.
+- No symlink is followed, and a `.git` that is a file (a worktree, a
+  submodule) is followed only when it points inside a directory named
+  `.git`, so it cannot be aimed at some other file called `config`.
+- Reads are bounded.
+- A remote's user and password are dropped before anything is written. Both
+  harnesses' remotes go through the same rule.
+
+`tests/test_git_observe.py` holds each. `--no-repo-read` turns the look off.
+A directory with no repository gets no row, and an earlier observation of it
+is carried forward: it was a repository when the lake last saw it.
 
 ## Reading it
 
@@ -318,55 +378,72 @@ Three things a query gets wrong without being told:
 
 ## Privacy
 
-- The warehouse is written under the home-anchored output directory, never
-  the working directory, and is never tracked.
+- The lake and the warehouse are written under home-anchored directories,
+  never the working directory, and are never tracked.
 - `--no-thinking` is enforced in both adapters at staging, so thinking text
   never reaches a table, and the setting is part of each unit's watermark, so
-  turning it on re-reads every unit instead of leaving old text behind.
+  turning it on re-reads every unit instead of leaving old text behind. The
+  lake keeps thinking text: it is the archive.
 - A scoped build for handing over (named projects only) is not built. Until
-  it is, a warehouse 2.0 file spans every project on every machine in the
-  lake and stays on the machine.
-- The Antigravity adapter opens only the lake, never the data root.
+  it is, a warehouse file spans every project on every machine in the lake
+  and stays on the machine.
+- The Antigravity adapter opens only the lake, never the data root, which
+  holds OAuth tokens beside the transcripts.
+
+## What the v1 warehouse had that this one does not yet
+
+Removed with v1 on 2026-11-23 and not rebuilt. Each is recoverable from git
+history; none is here in another form unless it says so.
+
+- File operations and `dim_file`, plan revisions, diagnostics, system-event
+  typed columns. The events are all in `fact_event` with their payloads;
+  nothing types them.
+- The delegation view with derived outcomes, and the view marking which rows
+  are copies of another session's history. The stated edge is here
+  (`dim_session.parent_session_key`, `spawn_call_native_id`); the derived
+  parts are slice 5. A downstream project reads delegation data and has
+  nothing to read until then.
+- Prompt history and the auto-memory tables (`dim_prompt`, `dim_memory`,
+  `bridge_memory_link`).
+- `ccutils audit` and the generated reader's guide. What is here instead:
+  `etl.relationship_violations`, and the queries in "Reading it".
+- The `duckdb` and `json` conversion formats, and the JSON export.
 
 ## Slices
 
 | Slice | State |
 |---|---|
 | 1. Keys, DDL, relationships, merge, CDC control | built 2026-11-23 |
-| 2. Claude Code adapter: sessions, workspaces, events, tool calls, usage | built 2026-11-23 |
-| 3. Antigravity adapter over the decoded tree, every machine in the lake | built 2026-11-23 |
+| 2. Claude Code adapter | built 2026-11-23 |
+| 3. Antigravity adapter, every machine in the lake | built 2026-11-23 |
 | 4. `ccutils warehouse build`, the four views | built 2026-11-23 |
+| 7. Claude Code as a lake source, the repository read, `lake all`, `--archive` | built 2026-11-23 |
 | 5. Copies of another session's history as a view; delegation edge with outcome; background tasks | next |
 | 6. Files touched and `dim_file`; commits | after 5 |
-| 7. Claude Code as a lake source, so the build reads one lake for every machine | needs the owner's decision below |
-| 8. Scoped build, generated guide, `ccutils audit` over the new schema | after 5 |
+| 8. Scoped build, generated guide, an audit over this schema | after 5 |
 
-## Decisions for the owner
+## Decisions
 
-Each has a default the code already follows, chosen to be reversible.
+Taken by the owner on 2026-11-23:
 
-1. **Does v2 replace the v1 star schema?** Default: v1 is left as it is and
-   nothing of the 1.0.0 gate that only makes sense if v1 survives is
-   started. Recommendation: freeze v1, move the guide, the audit and the
-   query skill to v2 once slice 5 is validated on both machines, then delete
-   v1 in one release.
-2. **Is Claude Code archived into the machine lake?** Recommendation: yes,
-   as slice 7. It is the only way the second machine's Claude Code sessions
-   reach one warehouse, and JSONL claim 15 shows Claude Code removes parent
-   transcripts, so "rebuild instead of migrate" loses history on every
-   rebuild without an archive. Default until decided: read in place, this
-   machine only.
-3. **May a build read a live repository to name a Claude Code project?**
-   A transcript states a directory and no repository, and most distinct
-   working directories on the measured machine are inside a repository, not
-   at its root, so the directory name is the wrong project for them.
-   Default: no live read. The view resolves from what Antigravity states
-   about the same paths, then from path rules, and says so in
-   `project_source`. Recommendation: record the git root and the remote's
-   repository name, credentials stripped, as a lake observation in slice 7.
-4. **Reverted Antigravity branches.** The decoded tree holds the current
-   branch; an abandoned branch survives as transcript lines and superseded
-   units. Default: not loaded, stated here as a gap.
+1. **v2 replaces v1, and v1 is gone.** Done the same day.
+2. **Claude Code is archived into the machine lake**, by the CLI, with change
+   capture. Done: `ccutils lake claude_code`, `ccutils lake all`,
+   `ccutils warehouse build --archive`.
+3. **A build may read a live repository to name a project, provided nothing
+   unsafe.** Done as "The repository read" above.
+4. **Antigravity is loaded into the one warehouse, and nothing more is owed
+   for it alone.** Reverted branches are not loaded. The owner's words,
+   clarified the same day: "we support loading it and nothing more", because
+   what is wanted is a unified warehouse and nothing unified or
+   Antigravity-specific existed for the change to break. So Antigravity gets
+   no feature of its own: whatever comes next is built for both harnesses.
+   A revert is still held by
+   `tests/test_warehouse_antigravity.py::TestARevertedBranch`, because it is
+   part of loading correctly: the new branch replaces the old under the same
+   indices without merging, and rows of the abandoned branch that were
+   already loaded stay, marked `is_deleted`. A warehouse built after a revert
+   does not hold the abandoned branch; it survives in the lake.
 
 ## Known gaps
 
@@ -376,13 +453,14 @@ Each has a default the code already follows, chosen to be reversible.
   project, and on the measured machine that is most root sessions (SDK and
   plugin runs). Rolling them up to the session that spawned them needs a
   stated link nobody has measured yet.
-- The file is about the size of the transcripts it was built from
-  (`du -h` on `warehouse.duckdb`): the bottom level is the whole thing, and
-  a tool result is stored as its text and again as its typed payload, as the
+- The warehouse file is about the size of the transcripts it was built from
+  (`du -h` on `warehouse.duckdb`): the bottom level is the whole thing, and a
+  tool result is stored as its text and again as its typed payload, as the
   source states both.
 - Antigravity models are enum numbers until `gen_metadata` is decoded.
 - A copy of history between two Claude Code root sessions is marked only
   where the entry states `forkedFrom`; everywhere else it is a row like any
-  other until slice 5, so sums across a continuation count it twice, as v1
-  does for messages and usage.
+  other until slice 5, so sums across a continuation count it twice.
 - Claude Code state lines other than the title are counted, not read.
+- The project skills under `.claude/skills/` (`etl-dev`, `query-warehouse`,
+  `release`) still describe the v1 warehouse.

@@ -1,7 +1,5 @@
 """Session selection and conversion command."""
 
-import os
-import sys
 import tempfile
 from pathlib import Path
 
@@ -18,7 +16,6 @@ from ..parsers import (
 from ..parsers.discovery import (
     find_local_sessions_rich,
     group_by_project,
-    project_folder_for,
 )
 from ..tui import (
     build_flat_choices,
@@ -28,14 +25,6 @@ from ..tui import (
     render_project_table,
     render_session_table,
 )
-from ..schemas.star.schema import SchemaMismatchError
-from ..schemas.star import (
-    create_star_schema,
-    export_star_schema_to_json,
-)
-from ..etl.lineage import BatchRun
-from ..etl.global_sources import run_global_sources
-from ..etl.orchestrator import run_v15_etl
 from ..export import (
     generate_html,
     generate_markdown,
@@ -44,6 +33,7 @@ from ..export import (
 from .utils import (
     default_archive_output,
     maybe_open_browser,
+    render_format,
     warn_private_best_effort,
 )
 
@@ -76,9 +66,9 @@ from .utils import (
 @optgroup.option(
     "--format",
     "output_format",
-    type=click.Choice(["html", "markdown", "duckdb", "json"]),
     default="html",
-    help="Output format: html (default), markdown, duckdb, or json. Both duckdb and json write the v0.15 star schema.",
+    callback=render_format,
+    help="Output format: html (default) or markdown.",
 )
 @optgroup.option(
     "--open",
@@ -135,14 +125,6 @@ from .utils import (
 )
 @optgroup.group("Processing")
 @optgroup.option(
-    "-j", "--jobs", type=int, default=1,
-    help="Parallel workers (--source only, default: 1).",
-)
-@optgroup.option(
-    "--batch-size", type=int, default=10,
-    help="Sessions per batch (--source only, default: 10).",
-)
-@optgroup.option(
     "-q", "--quiet", is_flag=True,
     help="Suppress all output except errors.",
 )
@@ -164,12 +146,10 @@ def convert_cmd(
     include_temp_sessions,
     private,
     dry_run,
-    jobs,
-    batch_size,
     quiet,
     no_search_index,
 ):
-    """Convert Claude Code sessions to HTML, Markdown, DuckDB, or JSON.
+    """Convert Claude Code sessions to HTML or Markdown.
 
     Three modes, chosen by what you pass. No PATHS and no --source opens an
     interactive picker. PATHS converts exactly those session files. --source
@@ -181,7 +161,7 @@ def convert_cmd(
       ccutils session.jsonl                    # convert one file, open it
       ccutils a.jsonl b.jsonl -o ./out         # convert several
       ccutils --source -o ./archive            # everything, HTML archive
-      ccutils --source --format duckdb -o ./w  # everything, star schema
+      ccutils --source --format markdown -o ./md  # everything, as Markdown
       ccutils --source -p myproject -o ./out   # one project
     """
     include_thinking = not no_thinking
@@ -205,7 +185,7 @@ def convert_cmd(
         # --dry-run is the one that matters most: ignored, it produces
         # writes rather than nothing.
         _reject(
-            ["dry_run", "jobs", "batch_size", "quiet", "no_search_index"],
+            ["dry_run", "quiet", "no_search_index"],
             "only applies to a --source run",
             "Add --source to walk a directory, or drop the flag.",
         )
@@ -223,73 +203,51 @@ def convert_cmd(
             "Drop one."
         )
 
-    # Honesty guard: v0.15 has no PathSanitizer wiring yet, so --private
-    # would silently produce a non-sanitized database on the duckdb/json
-    # paths. Fail loud rather than ship the regression. Render-only formats
-    # (html, markdown) sanitize on the render path and are exempt.
-    # --no-thinking IS wired (truncates etl.log_entries;
-    # fact_messages.content_text already excludes thinking by SQL projection).
-    if output_format in ("duckdb", "json") and private:
-        raise click.UsageError(
-            "--private is not yet wired through the v0.15 ETL; it only "
-            "affects the render formats (html, markdown). Either drop "
-            "--private or use --format html / --format markdown."
-        )
     if private:
         warn_private_best_effort()
 
-    # Every path below may open an existing warehouse. A foreign schema
-    # is refused with a rebuild instruction, not a traceback.
-    try:
-        if source is not None:
-            # Batch mode: every session under a directory. Delegates to the
-            # batch implementation rather than duplicating it -- one scan, one
-            # set of exporters.
-            #
-            # `--source` with no value means the Claude projects directory,
-            # which the batch path resolves itself.
-            from .all import all_cmd
+    if source is not None:
+        # Batch mode: every session under a directory. Delegates to the
+        # batch implementation rather than duplicating it -- one scan, one
+        # set of exporters.
+        #
+        # `--source` with no value means the Claude projects directory,
+        # which the batch path resolves itself.
+        from .all import all_cmd
 
-            all_cmd.callback(
-                source=None if source == "__default__" else source,
-                output=output,
-                output_format=output_format,
-                open_browser=open_browser,
-                project_filter=project_filter,
-                dry_run=dry_run,
-                no_thinking=no_thinking,
-                no_agents=no_subagents,
-                include_temp_sessions=include_temp_sessions,
-                private=private,
-                jobs=jobs,
-                batch_size=batch_size,
-                quiet=quiet,
-                no_search_index=no_search_index,
-            )
-            return
+        all_cmd.callback(
+            source=None if source == "__default__" else source,
+            output=output,
+            output_format=output_format,
+            open_browser=open_browser,
+            project_filter=project_filter,
+            dry_run=dry_run,
+            no_thinking=no_thinking,
+            no_agents=no_subagents,
+            include_temp_sessions=include_temp_sessions,
+            private=private,
+            quiet=quiet,
+            no_search_index=no_search_index,
+        )
+        return
 
-        if paths:
-            # ONE pipeline call for all named files, not one per file. Running it
-            # per file pointed every run at the same -o: the html index was
-            # rewritten from the last file's session list so earlier transcripts
-            # became unreachable, the json export overwrote dimensions/ so only
-            # the last session survived, `etl.batch_runs` got N rows for one
-            # invocation, the global sources ran N times, and with no -o a
-            # browser window opened per file.
-            _convert_files(
-                paths, output, output_format, open_browser,
-                include_thinking, private,
-                include_subagents=not no_subagents,
-            )
-        else:
-            # Interactive picker mode
-            _interactive_mode(
-                output, output_format, open_browser, flat, expand_chains,
-                project_filter, include_thinking, not no_subagents, private,
-                include_temp_sessions,
-            )
-    except SchemaMismatchError as exc:
-        raise click.ClickException(str(exc)) from exc
+    if paths:
+        # ONE pipeline call for all named files, not one per file. Running it
+        # per file pointed every run at the same -o: the html index was
+        # rewritten from the last file's session list so earlier transcripts
+        # became unreachable, and with no -o a browser window opened per file.
+        _convert_files(
+            paths, output, output_format, open_browser,
+            include_thinking, private,
+            include_subagents=not no_subagents,
+        )
+    else:
+        # Interactive picker mode
+        _interactive_mode(
+            output, output_format, open_browser, flat, expand_chains,
+            project_filter, include_thinking, not no_subagents, private,
+            include_temp_sessions,
+        )
 
 
 def _convert_files(input_files, output, output_format, open_browser,
@@ -413,81 +371,6 @@ def _interactive_mode(output, output_format, open_browser, flat, expand_chains,
     )
 
 
-def _etl_session_files(
-    conn,
-    session_files,
-    *,
-    project_name,
-    parquet_lake,
-    include_thinking,
-    output_format=None,
-):
-    """Run run_v15_etl over each file, isolating per-file failures.
-
-    One empty/unparseable session (e.g. write_session_to_parquet raising
-    "No valid JSON log entries found") must not abort the whole export --
-    it is reported and skipped, mirroring the per-session isolation in the
-    batch path (export/duckdb_archive.py). Returns the list of
-    (session_file, exception) failures.
-
-    Records one etl.batch_runs row for the invocation; each session's
-    EtlRun links back via batch_run_id and complete() rolls the counts up.
-    Anything that escapes the per-file isolation (KeyboardInterrupt, a
-    failure inside complete() itself) marks the batch row failed instead
-    of leaving it stuck 'running'.
-    """
-    source_root = (
-        os.path.commonpath([str(f.parent) for f in session_files])
-        if session_files else ""
-    )
-    failures = []
-    # BatchRun's __exit__ marks the row failed on ANY escaping exception
-    # (including KeyboardInterrupt / complete() itself erroring), so the
-    # batch can never stick at 'running'.
-    with BatchRun.start(
-        conn, source_root=source_root, output_format=output_format,
-    ) as batch:
-        for idx, session_file in enumerate(session_files, 1):
-            click.echo(f"[{idx}/{len(session_files)}] {session_file.name}")
-            try:
-                run_v15_etl(
-                    conn,
-                    session_file,
-                    # The lake partition slug. An agent's parent dir is
-                    # `subagents`, so walk up the way discovery does.
-                    project_name=(
-                        project_name
-                        or project_folder_for(session_file.resolve()).name
-                    ),
-                    parquet_lake_root=parquet_lake,
-                    include_thinking=include_thinking,
-                    batch_run_id=batch.batch_run_id,
-                )
-            except Exception as exc:  # noqa: BLE001 -- isolate one bad file
-                failures.append((session_file, exc))
-                click.echo(f"  skipped {session_file.name}: {exc}", err=True)
-        # Every global source, after every session is in -- the SAME call
-        # the batch path makes. This path used to run only one of the
-        # three steps that then existed, so a single-session warehouse had
-        # dim_prompt and the memory tables empty while fact_messages
-        # carried prompt_id: an FK pointing at an empty dimension. One
-        # warehouse means one shape, so both paths call one function.
-        # This entry point only ever builds a SUBSET -- named files or a
-        # picker selection -- so history is scoped to the projects the
-        # warehouse covers. Without it a one-session warehouse carried
-        # every prompt on the machine.
-        run_global_sources(conn, batch_run_id=batch.batch_run_id,
-                           scope_to_covered_projects=True)
-        batch.complete(expected_sessions=len(session_files))
-    if failures:
-        click.echo(
-            f"{len(failures)} of {len(session_files)} session(s) failed "
-            "and were skipped.",
-            err=True,
-        )
-    return failures
-
-
 def _run_export_pipeline(
     session_files,
     output,
@@ -503,11 +386,9 @@ def _run_export_pipeline(
 
     Args:
         session_files: List of Path objects to session JSONL files.
-        output: Output path (directory for HTML/JSON, file for DuckDB).
-        output_format: One of html, markdown, duckdb, json. The simple
-            4-table schema is gone; duckdb/json now always write the v0.15
-            star schema (DDL in schemas/star, ETL in etl/orchestrator).
-            markdown is render-only like html (no ETL, no warehouse).
+        output: Output directory, or a `.md` file for one Markdown session.
+        output_format: html or markdown. Both render transcripts; neither
+            builds a warehouse (`ccutils warehouse build` does).
         include_thinking: Whether to include thinking blocks.
         private: Whether to sanitize file paths.
         open_browser: Open result in browser after HTML export.
@@ -572,88 +453,6 @@ def _run_export_pipeline(
                     include_thinking=include_thinking, private=private,
                 )
             click.echo(f"Output: {output.resolve()}")
-
-    elif output_format == "duckdb":
-        # -o names a DIRECTORY, here as everywhere else. It used to be a
-        # path stem: `-o DIR/e` wrote `DIR/e.duckdb` and dropped
-        # `parquet_lake/` in DIR -- two things beside the path the user
-        # named rather than inside it, and the lake in particular landed
-        # wherever the user happened to be standing.
-        #
-        # A path ending in `.duckdb` is still honoured, because typing one
-        # is the obvious thing to try and silently reinterpreting it would
-        # be its own surprise. Everything else is a directory holding
-        # archive.duckdb + parquet_lake/, matching the batch path.
-        if output.suffix == ".duckdb":
-            # Resolve first: a bare `-o archive.duckdb` has parent ".", which
-            # would put parquet_lake/ in the cwd -- the exact thing the
-            # directory rule above exists to stop, reinstated through the
-            # escape hatch.
-            db_path = output.resolve()
-            output_dir = db_path.parent
-        else:
-            output_dir = output
-            db_path = output / "archive.duckdb"
-        output_dir.mkdir(parents=True, exist_ok=True)
-
-        conn = create_star_schema(db_path)
-        parquet_lake = output_dir / "parquet_lake"
-        failures = _etl_session_files(
-            conn, session_files,
-            project_name=project_name,
-            parquet_lake=parquet_lake,
-            include_thinking=include_thinking,
-            output_format="duckdb",
-        )
-        # The reader's guide is generated from the warehouse and written
-        # beside it on every build, so an agent opening the directory cold
-        # finds the explanation next to the file.
-        from ..guide import write_guide
-
-        write_guide(conn, output_dir)
-        conn.close()
-
-        click.echo(f"Exported to {db_path}")
-        _exit_if_any_failed(failures)
-
-    elif output_format == "json":
-        # JSON output is a directory containing meta.json + dimensions/ + facts/.
-        # If user passes `-o ./out.json`, we treat that literally as the
-        # directory name (was: silently strip the `.json` suffix to `./out`).
-        # The legacy simple-JSON path wrote a single file at that exact path;
-        # v0.15's directory shape is intentionally different, but the rename
-        # belongs to the user, not us.
-        output_dir = output
-        output_dir.mkdir(parents=True, exist_ok=True)
-        click.echo(f"Exporting {len(session_files)} session(s) to JSON...")
-
-        conn = create_star_schema(":memory:")
-        parquet_lake = output_dir / "parquet_lake"
-        failures = _etl_session_files(
-            conn, session_files,
-            project_name=project_name,
-            parquet_lake=parquet_lake,
-            include_thinking=include_thinking,
-            output_format="json",
-        )
-
-        export_star_schema_to_json(conn, output_dir)
-        conn.close()
-        click.echo(f"Exported to {output_dir}/")
-        _exit_if_any_failed(failures)
-
-
-def _exit_if_any_failed(failures):
-    """Exit 1 once the output is written if any session was skipped.
-
-    Per-file isolation keeps one bad file from aborting the rest, but a
-    build that skipped sessions is not a finished build. It used to exit 0
-    even when every session failed (a DuckDB 2.0 install: 65 of 65 skipped,
-    every fact empty), so nothing scripted could tell it from a good one.
-    tests/test_failed_sessions_exit_code.py.
-    """
-    if failures:
-        sys.exit(1)
 
 
 def _flat_mode_selection(projects_folder, limit, project_filter, expand_chains, style,

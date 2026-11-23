@@ -1,7 +1,7 @@
 <!-- path-privacy: skip-file -- documents ~/.claude/projects as a CLI default inside fenced help output, where a per-line marker would render literally -->
 # ccutils
 
-Claude Code transcript analytics: browsable HTML/markdown transcripts and a DuckDB star-schema warehouse with full ETL lineage, built from the session JSONL Claude Code already writes.
+Agent transcript analytics: browsable HTML/markdown transcripts of Claude Code sessions, an archive (the lake) of what Claude Code and Google Antigravity write, and one DuckDB star-schema warehouse built from that archive, incrementally, for both.
 
 > **Origin:** This project began as a fork of Simon Willison's [claude-code-transcripts](https://github.com/simonw/claude-code-transcripts). It has since diverged significantly with star schema analytics, modular architecture, and as a broader Claude utility.
 
@@ -26,19 +26,19 @@ ccutils
 # Convert a single session file (opens in browser)
 ccutils session.jsonl
 
-# Export to DuckDB (v0.15 star schema + four-tier ETL + Parquet lake)
-ccutils --format duckdb -o ./analytics
+# Archive both harnesses into the lake and build the warehouse (experimental)
+ccutils warehouse build --archive
 
-# Everything on the machine, in one warehouse
-ccutils --source --format duckdb -o ./analytics
+# Again later: only what changed is archived, and only that is read
+ccutils warehouse build --archive
 
 # Open what you built
-ccutils open -o ./analytics
+ccutils open
 ```
 
 ## Commands
 
-One command converts; two do the things that are not converting.
+One command converts; the others archive, build and open.
 
 | Invocation | What it does |
 |---|---|
@@ -46,11 +46,9 @@ One command converts; two do the things that are not converting.
 | `ccutils PATHS...` | Convert exactly the session files you name |
 | `ccutils --source` | Convert every session under a directory (the Claude projects dir by default) |
 | `ccutils import` | Import a Claude.ai account export (Settings > Privacy > Export) |
-| `ccutils open` | Open a built warehouse in the DuckDB SQL UI |
-| `ccutils audit` | Check a built warehouse for the defect classes that have shipped; exits nonzero on any error (`--strict`: on warnings too) |
-| `ccutils guide` | Regenerate the reader's guide (`README.md`) beside a warehouse; every duckdb build writes it |
-| `ccutils lake` | Mirror another harness's native store into the Parquet lake (experimental) |
-| `ccutils warehouse build` | Build warehouse 2.0: Claude Code and Antigravity in one star schema, incrementally (experimental) |
+| `ccutils lake` | Archive a harness's transcripts into the Parquet lake: `claude_code`, `antigravity`, or `all` (experimental) |
+| `ccutils warehouse build` | Build the warehouse from the lake: Claude Code and Antigravity in one star schema, incrementally (experimental) |
+| `ccutils open` | Open the built warehouse in the DuckDB SQL UI |
 
 A conversion that skips a session (it is reported, and the others still
 load) writes everything it can and then exits 1, so a script can tell a
@@ -65,6 +63,11 @@ source through an undocumented API, the other was a generic JSON
 introspector, and neither had a path to the warehouse. The old names fail
 with a pointer rather than silently redirecting.
 
+Removed on 2026-11-23, with the v1 warehouse: the `duckdb`, `json` and
+`both` conversion formats, `ccutils audit` and `ccutils guide`. Conversion
+renders transcripts; the warehouse is built from the lake by `ccutils
+warehouse build`. The removed names and formats exit 2 and say so.
+
 ### Converting sessions (default)
 
 The default command. With no arguments, launches a two-phase interactive picker (projects then sessions). Pass a session file to convert it directly.
@@ -75,9 +78,7 @@ Thinking blocks and subagent sessions are included by default.
 ccutils                                          # Interactive picker (writes to <archive>/picked/)
 ccutils session.jsonl                            # Convert one file, open in browser
 ccutils a.jsonl b.jsonl -o ./out                 # Convert several
-ccutils session.jsonl --format duckdb -o ./out   # v0.15 star schema DuckDB
 ccutils session.jsonl --format markdown -o ./out # One .md per session (quick sharing)
-ccutils --format duckdb -o ./analytics           # Pick sessions, star schema
 ccutils -p myproject                             # Filter by project name
 ccutils --flat                                   # Single-list picker mode
 ccutils --no-thinking --no-subagents             # Exclude thinking blocks / related agent sessions
@@ -91,8 +92,6 @@ Batch convert every session. Agents and thinking blocks included by default.
 ```bash
 ccutils --source -o ./archive                    # Flat HTML archive: index + one file per session
 ccutils --source --format markdown -o ./md-archive   # One .md per session, per-project tree
-ccutils --source --format duckdb -o ./analytics  # v0.15 star schema for all sessions
-ccutils --source -j 4 --batch-size 20 -o ./archive   # Parallel processing
 ccutils --source --no-subagents --no-thinking    # Exclude agents and thinking (any format)
 ccutils --source --dry-run                       # Preview without converting
 ```
@@ -113,54 +112,22 @@ DuckDB ships its own local UI, which is a better SQL notebook than anything
 worth wrapping, so `ccutils open` launches it rather than reimplementing it:
 
 ```bash
-ccutils open                      # the default archive
-ccutils open -o ./analytics       # a warehouse you built elsewhere
-duckdb -ui ./analytics/archive.duckdb   # or drive it yourself
+ccutils open                      # the default warehouse
+ccutils open -o ./somewhere       # a warehouse you built elsewhere
+duckdb -ui ~/.ccutils/warehouse/warehouse.duckdb   # or drive it yourself
 ```
-
-### The reader's guide
-
-Every `--format duckdb` build writes a `README.md` beside `archive.duckdb`,
-generated from the warehouse itself: which projects and sessions it holds,
-every table and view with its status, row count and reason, the join paths
-present in the file, and the audit findings accepted with a reason. It is
-written for an agent opening the directory cold. `ccutils guide -o DIR`
-regenerates it.
-
-### Auditing the warehouse
-
-```bash
-ccutils audit                     # the default archive
-ccutils audit -o ./analytics      # a warehouse you built elsewhere
-ccutils audit --strict            # warnings fail too: for a full-corpus build
-```
-
-Every structural bug this project shipped passed its unit suite and was
-caught by a person eyeballing corpus numbers. `ccutils audit` is that
-eyeballing as a command: natural keys unique, one token-usage row per API
-response, foreign keys resolving, declared coverage (`etl.table_coverage`)
-against what runs actually wrote (`etl.steps.table_name`), every kept view
-executing, no run left `running` or `failed`, delegation rollups scored
-against the agent's own transcript, and the grains of `fact_messages` and
-`fact_tool_calls` checked per session against the `parquet_lake/` beside
-the warehouse (only files this warehouse's successful runs wrote). Those
-are errors. Columns that are always NULL or single-valued, on tables large
-enough to mean it, are warnings: on a build scoped to one project, one git
-branch is the scope, not a defect. Exit 0 is no errors, 1 is errors (or
-warnings, under `--strict`), 2 is no warehouse or one written by a
-different schema. Accepted findings live in
-`etl.audit_exceptions` with a reason, so a check is never deleted to make a
-warehouse pass.
 
 It launches; it does not build. With no warehouse there it says so and tells
-you the command that would create one.
-
-The first run fetches the `ui` extension (one-time, needs network). For a
-terminal UI instead, any DuckDB client works — point it at the same file.
+you the command that would create one. The first run fetches the `ui`
+extension (one-time, needs network). Queries to start from are in
+[docs/WAREHOUSE.md](docs/WAREHOUSE.md), "Reading it".
 
 ### lake (experimental)
 
 ```bash
+ccutils lake all --decode                   # archive both harnesses; only what changed is written
+ccutils lake claude_code                    # Claude Code transcripts, byte for byte, plus each agent's sidecar
+ccutils lake claude_code --no-repo-read     # ...without looking at the working directories' repositories
 ccutils lake antigravity                    # mirror Google Antigravity's store into ~/.ccutils/lake/machine=<name>/
 ccutils lake antigravity --machine desk     # name this machine (once; the lake remembers, default: the hostname)
 ccutils lake antigravity --store antigravity-cli -o DIR
@@ -318,38 +285,46 @@ macOS a `launchd` agent with `StartCalendarInterval` does the same job.
 
 ### warehouse build (experimental)
 
-**EXPERIMENTAL.** A second warehouse, beside the one `ccutils --source
---format duckdb` builds and separate from it: Claude Code and Antigravity in
-one star schema, for every machine in the lake. The schema and the command
-may change and are not covered by semver. Design: [docs/WAREHOUSE_V2.md](docs/WAREHOUSE_V2.md).
+**EXPERIMENTAL.** Claude Code and Antigravity in one star schema, for every
+machine in the lake. The schema and the command may change and are not
+covered by semver. Design: [docs/WAREHOUSE.md](docs/WAREHOUSE.md).
 
 ```bash
-ccutils lake antigravity --decode    # the Antigravity side is read from the lake
-ccutils warehouse build              # writes warehouse.duckdb under ~/.ccutils/warehouse
-ccutils warehouse build              # again: reads only what changed, and says how much
+ccutils warehouse build --archive    # archive this machine, then build
+ccutils warehouse build              # build from the lake as it is
+ccutils warehouse build --harness claude_code --no-thinking
 ```
 
-Claude Code is read in place from its projects directory. Antigravity is
-read from the lake base, every `machine=<name>` directory in it whose decoded
-tree is current; a machine that is not decoded is named and skipped.
+The warehouse is built from the lake and from nothing else. Both harnesses
+delete what they wrote (Claude Code removes a session's transcript while its
+agents' files stay), so the lake is what a rebuild can rely on, and another
+machine's sessions arrive by copying its `machine=<name>` directory into the
+lake base.
 
 | Option | Effect |
 |---|---|
 | `-o DIR` | Where `warehouse.duckdb` goes. Never put it in a working tree: it spans every project |
-| `--lake DIR` | The lake base to read Antigravity from |
-| `--claude-home DIR` | Claude Code's home directory |
-| `--machine NAME` | The name this machine's Claude Code sessions are filed under (default: the lake base's recorded name) |
+| `--lake DIR` | The lake base to build from, every machine in it |
 | `--harness NAME` | Build one harness; the other's rows are left as they are |
 | `--no-thinking` | Store no thinking text, and re-read what was loaded with it so stored text is removed |
-| `--batch-mb N` | Source megabytes read into memory per batch |
+| `--batch-mb N` | Megabytes read into memory per batch |
+| `--archive` | First archive this machine's harnesses into the lake, as `ccutils lake all --decode` does |
+| `--machine`, `--claude-home`, `--gemini-home`, `--no-repo-read` | With `--archive`: what to archive, and under which name |
 
-A build is incremental without being asked. It keeps one watermark per
-source unit (a transcript file, a conversation on a machine) and reads a unit
-again only when its source, the reader's own version or the thinking setting
-changed. Inside a unit only rows whose content changed are rewritten, and
-every row says which build last changed it. Queries to start from are in
-[docs/WAREHOUSE_V2.md](docs/WAREHOUSE_V2.md), "Reading it"; this file's SQL
-is for the v1 warehouse.
+Both steps are incremental without being asked. The lake skips a unit whose
+source is unchanged. The build keeps one watermark per unit (a transcript, a
+conversation on a machine) and reads a unit again only when its lake copy,
+the reader's own version or the thinking setting changed; inside a unit only
+rows whose content changed are rewritten, and every row says which build last
+changed it.
+
+**The repository read.** A Claude Code transcript states a working directory
+and no repository. To name a session's project, the Claude Code lake run
+looks at each directory once and archives which repository it was in. It
+runs nothing: it reads `.git/config` and `.git/HEAD`, follows no symlink,
+and drops any user or password from the remote URL. `--no-repo-read` turns
+it off; projects are then named from what Antigravity states about the same
+directories, and failing that from the directory's name.
 
 Exits 1 when a unit could not be loaded; the rest is loaded, the failure is
 in `etl.source_unit`, and the next build tries it again. A file written by
@@ -357,7 +332,7 @@ another version of the schema is refused: delete it and build again.
 
 ## Export Formats
 
-Four formats: `html`, `markdown`, `duckdb`, `json` (plus `both` = html+duckdb on `all`). `html` and `markdown` are render-only transcripts; `duckdb` and `json` both write the v0.15 star schema. Coverage differs on purpose: the warehouse formats ingest **every** session on disk (including ones with no summary line), while html/markdown skip warmup/no-summary sessions for a curated browsing archive.
+Two formats: `html` and `markdown`. Both render transcripts and skip warmup and no-summary sessions, for a curated browsing archive. The warehouse is not an export format: it takes every session, from the lake (`ccutils warehouse build`).
 
 ### HTML Transcripts
 
@@ -374,178 +349,60 @@ ccutils -o ./transcript --open
 ccutils --source -o ./archive               # Flat archive: index + one file per session
 ```
 
-### DuckDB Analytics (v0.15 star schema)
+## Keeping the lake and the warehouse private
+
+The lake and the warehouse hold unredacted transcripts for every project on
+the machine, and transcripts can contain secrets an agent printed. Both
+default to directories under `~/.ccutils`, deliberately outside any checkout,
+and neither is ever written under the current directory. To keep them
+encrypted at rest, point `-o` and `--lake` at an encrypted volume:
 
 ```bash
-ccutils --format duckdb -o ./analytics
-```
+# macOS, one time: a password-protected, AES-256 encrypted sparse image.
+hdiutil create -size 20g -type SPARSE -encryption AES-256 -fs APFS -volname CCArchive cc-archive.sparseimage
 
-v0.15 rebuilds the ETL as a four-tier pipeline:
-
-1. **Tier 0** -- raw JSONL on disk (Claude Code writes).
-2. **Tier 1** -- Parquet lake under `<output>/parquet_lake/projects/<project>/<session>/`. Typed-columnar cache of every parsed JSONL entry. Persistent and re-derivable; the DuckDB warehouse can be torn down and rebuilt from Parquet without re-parsing JSONL.
-3. **Tier 2** -- DuckDB staging table (`etl.log_entries`) loaded from Parquet via `read_parquet()`, cleared at the end of every run.
-4. **Tier 3** -- DuckDB warehouse: dimensions, facts, and semantic views consumers query. The warehouse is persistent and incremental: re-running the CLI against the same database file accumulates new sessions instead of wiping and rebuilding.
-
-Every fact carries the v0.15 lineage convention: `created_at`, `last_updated_at`, `created_by_version_key`, `last_updated_by_version_key`, `etl_run_id`, `record_source`, `hash_diff`, plus soft-delete (`is_deleted`, `deleted_at`). Re-running ETL on unchanged source is a no-op (the `hash_diff` gate prevents spurious UPDATEs). There are no schema migrations: `etl.schema_version` is a one-row stamp of the schema fingerprint and ccutils version that wrote the file, and opening a warehouse whose table shapes differ from what the current code creates is refused with a rebuild instruction.
-
-**Run metadata (three grains):** every CLI invocation writes one `etl.batch_runs` row; every session ETL writes one `etl.runs` row (linked via `batch_run_id`, carrying a CDC data window of min/max entry timestamps); every pipeline node writes one `etl.steps` row with real affected-row counts. Counts on the parent rows are derived from the children at completion -- the audit trail cannot drift from what the DML actually did. Query `semantic_etl_runs` for the joined picture.
-
-Subagent transcripts are first-class sessions: agent files carry their parent's `sessionId` internally, so ccutils keys them by file identity (`agent-<id>`), links them to their parent session, and computes delegation depth -- your agents don't silently merge into their parents.
-
-**Replayed history is kept and marked, not double-counted.** A resumed, backgrounded or forked session starts its transcript with a copy of earlier history, under the same tool-call ids. Each transcript's copy is its own row in `fact_tool_calls` and `fact_file_operations` (keyed on the session and the call), and the `semantic_tool_call_replay` view says which rows are copies; every `semantic_` view that counts tool calls, file operations or delegations leaves them out. A fork is described by its own work: `dim_session.fork_cut_timestamp` records where its own history starts, and its classifications, summary totals and delegation figures begin there. A query against the raw facts has to apply both itself. `docs/JSONL_CONTRACT.md` claims 11 and 12 say what the source does and does not state about this.
-
-**Tables populated by `run_v15_etl`:**
-
-- **Machinery, in the `etl` schema:** `etl.versions`, `etl.batch_runs`, `etl.runs`, `etl.steps`, `etl.schema_version` (plus transient `etl.log_entries` staging). `main` holds only dimensions, facts and views.
-- **Dimensions:** `dim_session` (with intent/complexity/outcome/domain enrichment + subagent linkage), `dim_project`, `dim_tool`, `dim_model`, `dim_file`, `dim_session_chain`.
-- **Core facts:** `fact_messages`, `fact_tool_calls` (one row per tool use per transcript: the call, its typed `toolUseResult` payload where the transcript states one, the derived failure kind, and its position in the agentic run), `fact_token_usage` (R11 cache split: `cache_creation_5m_tokens` + `cache_creation_1h_tokens`), `semantic_session_summary`.
-- **Entry-type facts:** `fact_entry_events` (attachments, every permission-mode / title / agent-name / last-prompt entry, file-history snapshots, queue operations and PR links, one row per entry in file order), `fact_progress_events`, `fact_system_events`.
-- **Derived:** `fact_file_operations` (+ the `semantic_session_files` view), `fact_diagnostics`, `fact_plan_revisions` (structural outcome from `fact_tool_calls.is_error`), the `semantic_agent_delegations` view (each Agent/Task spawn a session made itself, joined to the agent's own session), and the `semantic_tool_call_replay` view (which tool-call rows are a transcript's own).
-
-**Populated after the per-session loop** (global sources, not per-session, so they are outside `run_v15_etl`; every command that builds a warehouse runs them, and a build of a subset keeps prompt history to the projects it covers):
-
-- `dim_prompt` -- user prompts from the Claude Code prompt-history JSONL, linked to sessions by `sessionId`.
-- `dim_memory` + `bridge_memory_link` -- Claude Code **auto memory**: the markdown Claude writes to itself per project, plus subagent memory in all three scopes. A **Type 2 SCD**, because Claude Code overwrites memory files in place and keeps no history of its own -- one row per (memory file, content version), so re-ingesting does not destroy what the memory said before. Deleted memories are closed, not erased. `bridge_memory_link` carries the link graph in both forms Claude actually writes -- `[[wiki-links]]` between topic files and the `[Title](file.md)` entries by which `MEMORY.md` indexes them -- kept apart by `link_syntax`, dangling links included. Query `semantic_memory` / `semantic_memory_links` for the current state, `dim_memory` for the history.
-
-> The JSON export mirrors the warehouse, so it includes `dim_memory` — auto-memory bodies and all. That is the same treatment `fact_messages` already gives full transcript text, but worth knowing before you move an export somewhere else.
-
-**Coverage is declared in the warehouse itself.** `etl.table_coverage` lists every table and view in `main` with its status, what writes it, and why it exists. There are no empty-by-design tables: a table with no writer is not created. No table is conditional on a flag. `etl.steps.table_name` records what each run actually wrote, so `SELECT DISTINCT table_name FROM etl.steps` is the measured counterpart.
-
-```sql
--- Sessions ranked by uncached-equivalent token cost
-SELECT
-  ds.session_id,
-  fss.total_input_tokens,
-  fss.total_output_tokens,
-  fss.total_cache_creation_5m_tokens,
-  fss.total_cache_creation_1h_tokens,
-  fss.total_cache_read_tokens,
-  fss.total_uncached_equivalent_tokens
-FROM semantic_session_summary fss
-JOIN dim_session ds USING (session_key)
-ORDER BY total_uncached_equivalent_tokens DESC
-LIMIT 20;
-
--- Tool usage by category. A resumed or forked session's transcript holds
--- copies of calls another session made; NOT is_replay counts each call once.
-SELECT dt.tool_category, COUNT(*) AS uses
-FROM fact_tool_calls ftu
-JOIN semantic_tool_call_replay rp USING (tool_call_key)
-JOIN dim_tool dt USING (tool_key)
-WHERE ftu.is_deleted = FALSE AND NOT rp.is_replay
-GROUP BY dt.tool_category
-ORDER BY uses DESC;
-
--- Bash invocations that failed, with the derived reason
-SELECT
-  ftu.session_id,
-  json_extract_string(ftu.input_json, '$.command') AS command,
-  ftu.derived_exit_code,
-  ftu.derived_failure_kind,
-  ftu.timestamp
-FROM fact_tool_calls ftu
-JOIN semantic_tool_call_replay rp USING (tool_call_key)
-WHERE ftu.tool_name = 'Bash'
-  AND ftu.is_error
-  AND ftu.is_deleted = FALSE AND NOT rp.is_replay
-ORDER BY ftu.timestamp DESC
-LIMIT 20;
-
--- ETL observability: per-session run status, duration, batch context,
--- CDC window, and step rollups in one view
-SELECT
-  etl_run_id,
-  batch_run_id,
-  status,
-  duration_ms,
-  data_start_ts,
-  data_end_ts,
-  step_count,
-  rows_inserted,
-  rows_updated,
-  ccutils_version
-FROM semantic_etl_runs
-ORDER BY started_at DESC
-LIMIT 10;
-
--- Orchestration-level scorecard: what did each CLI invocation do
-SELECT
-  status, sessions_seen, sessions_succeeded, sessions_failed,
-  rows_inserted, data_start_ts, data_end_ts, output_format
-FROM etl.batch_runs
-ORDER BY started_at DESC
-LIMIT 5;
-```
-
-### JSON Export
-
-The v0.15 star schema as a JSON directory tree (`meta.json` + `dimensions/` + `facts/` + `etl/` for run metadata; staging is never exported).
-
-```bash
-ccutils --format json -o ./json-export/
-```
-
-## Archiving the full corpus (encrypted)
-
-`ccutils --source` with no value walks every project under your Claude config dir (the `--source` default) and writes a single `archive.duckdb` plus a `parquet_lake/` cache covering every session on the machine. ccutils does not do encryption itself -- that's an ops concern, kept out of the tool's scope -- but the export lands as plain files, so any encrypted-volume or encrypt-the-tarball approach works. On macOS the least-friction option is an encrypted sparse disk image: create it once, then mount → export → detach each run.
-
-```bash
-# One-time: create a password-protected, AES-256 encrypted sparse image.
-# Size it for your corpus -- a full-system DuckDB + parquet lake is
-# typically tens to a few hundred MB; grow the image if needed.
-IMG=cc-archive.sparseimage   # put this wherever you keep backups
-hdiutil create -size 5g -type SPARSE -encryption AES-256 \
-  -fs APFS -volname CCArchive "$IMG"
-
-# Each run: mount (prompts for password), export everything, detach.
-hdiutil attach "$IMG"
-ccutils --source --format duckdb -o /Volumes/CCArchive/$(date +%Y-%m-%d)
+# Each run: mount (prompts for the password), archive and build, detach.
+hdiutil attach cc-archive.sparseimage
+ccutils warehouse build --archive --lake /Volumes/CCArchive/lake -o /Volumes/CCArchive/warehouse
 hdiutil detach /Volumes/CCArchive
 ```
 
-The encrypted volume covers both the DuckDB file and the parquet lake (they're just files on it). Two caveats for a full-system export:
+**On another volume.** Either pass `--lake` and `-o`, or move `~/.ccutils`
+to the volume and leave a symlink in its place; both work, and the Antigravity
+views database keeps naming the lake through the link. With the volume
+unmounted every command stops before writing anything and says the link's
+target is not there, so a second lake is never started on the internal disk.
+The lake is the only copy of what the harnesses have since deleted: while it
+is unreachable nothing is archived, and whatever they prune in the meantime
+is gone. Do not put the warehouse on a network share; DuckDB needs real file
+locking.
 
-- **`--private` is best-effort and not wired through the v0.15 ETL** (the flag is rejected on `duckdb`/`json`). On the render formats (html, markdown) it only masks cwd/home-prefixed paths in a subset of channels -- `tool_use` inputs (`file_path`/`command`/`content`/`path`) and string `tool_result` content. It does **not** sanitize message text, thinking blocks, non-message entries (e.g. `file-history-snapshot` paths), project directory names, or absolute paths from another machine/user pasted into content. When it can't resolve a working directory (agent transcripts, `.json`/claude.ai exports) it now prints a loud warning rather than silently no-opping. Treat `--private` as a convenience for local encrypted archives, not a guarantee for public sharing; review output before sharing. (Comprehensive channel-walking is a tracked follow-up.)
-- **The archive is machine-wide transcript data -- keep it out of your checkouts.** With no `-o` the output goes to `~/.ccutils/claude-archive`, which is home-anchored precisely so a default run never writes unredacted transcripts for every project on the machine into whatever repo you happened to be standing in. If you pass `-o` yourself, point it somewhere outside your worktrees (an encrypted volume as above, or any path a `git add -A` cannot reach).
-
-Portable alternative (any OS), encrypting the export as a single artifact with [age](https://github.com/FiloSottile/age):
-
-```bash
-ccutils --source --format duckdb -o ./archive
-tar czf - ./archive | age -r <recipient-key> > archive.tar.gz.age && rm -rf ./archive
-```
+`--private` is best-effort and applies to the render formats only. A
+warehouse built for handing over (named projects only) does not exist yet;
+until it does, the warehouse stays on the machine.
 
 ## Common Options
 
 ```bash
 # Output
--o, --output PATH          Output DIRECTORY, always. --format duckdb writes
-                           DIR/archive.duckdb + DIR/parquet_lake/ inside it.
+-o, --output PATH          Output DIRECTORY, always.
                            Default: ~/.ccutils/claude-archive -- deliberately
                            outside any checkout (single-file conversion with
                            no -o still uses a temp dir)
 -s, --source [PATH]        Convert every session under PATH instead of
                            picking. With no value, the Claude projects dir.
                            Mutually exclusive with PATHS
---format FORMAT            html, markdown, duckdb, json (+ both with --source)
+--format FORMAT            html (default) or markdown
 --open                     Open result in browser
 
 # Content (included by default -- use flags to exclude)
---no-thinking              Exclude thinking from outputs. Drops thinking from
-                           dim_session messages and clears the staging
-                           artifact (fact_messages already excludes thinking
-                           by projection). Parquet lake is unaffected -- delete it
-                           post-run if needed.
+--no-thinking              Exclude thinking from the rendered output
 --no-subagents             Exclude related agent sessions
 --include-temp-sessions    Include sessions whose cwd is under the OS temp
                            directory (excluded by default -- typically
                            sandboxed/ephemeral tooling like eval harnesses,
                            not real projects)
---private                  Sanitize file paths for sharing (html/markdown only; not wired through the v0.15 ETL)
-
-# Rejected rather than ignored
-# --private is a hard error on duckdb/json rather than a silent no-op.
+--private                  Sanitize file paths for sharing (best-effort)
 
 # Selection
 --flat                     Flat single-list mode (picker)
@@ -554,17 +411,15 @@ tar czf - ./archive | age -r <recipient-key> > archive.tar.gz.age && rm -rf ./ar
 --dry-run                  Preview without converting (--source)
 
 # Batch processing (--source)
--j, --jobs N               Parallel workers (default: 1)
---batch-size N             Sessions per batch (default: 10)
 -q, --quiet                Suppress output except errors
 --no-search-index          Deprecated no-op (there is no search index); accepted for compatibility
 ```
 
 ## Documentation
 
-- [Star Schema Reference](docs/STAR_SCHEMA.md) -- table definitions, populator notes, example queries.
 - [Harness Architecture](docs/HARNESS_ARCHITECTURE.md) -- ingesting transcript sources other than Claude Code: principles, tiers, phases.
-- [Warehouse 2.0](docs/WAREHOUSE_V2.md) -- the experimental two-harness star schema: what was measured, keys, tables, the CDC pipeline, open decisions.
+- [The warehouse](docs/WAREHOUSE.md) -- the two-harness star schema: what was measured, keys, tables, the CDC pipeline, the repository read, queries to start from.
+- [JSONL Contract](docs/JSONL_CONTRACT.md) -- what is assumed about Claude Code's transcript format, each claim with its measurement.
 - [Antigravity Contract](docs/ANTIGRAVITY_CONTRACT.md) -- where Antigravity stores everything and the measured claims the lake relies on.
 
 ## Development

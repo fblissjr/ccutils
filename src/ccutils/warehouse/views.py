@@ -1,7 +1,7 @@
 """Tier 4 of warehouse 2.0: views.
 
 A view exists here because it encodes something a query over the tables
-would get wrong (docs/ETL_ARCHITECTURE.md rule 3), and whatever depends on
+would get wrong (docs/WAREHOUSE.md, "Rules for adding to it", rule 3), and whatever depends on
 rows another unit holds is a view and never a stored column: a unit can load
 before the unit that explains it, so a stored copy would depend on load
 order. No view carries an ORDER BY.

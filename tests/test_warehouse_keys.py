@@ -2,7 +2,7 @@
 """Key formulas of warehouse 2.0: one definition, two forms.
 
 Every dimension loader and every fact computes its keys from
-`ccutils.warehouse.keys` (docs/ETL_ARCHITECTURE.md rule 2). If the Python and
+`ccutils.warehouse.keys` (docs/WAREHOUSE.md, "Rules for adding to it", rule 2). If the Python and
 SQL forms disagreed, or a key were built from part of an identity, two tables
 would name the same thing differently and nothing downstream would notice.
 """

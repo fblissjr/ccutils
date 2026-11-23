@@ -3,17 +3,16 @@
 Status: **STARTED 2026-11-23, on one machine.** Written 2026-11-20 on the
 owner's direction. On 2026-11-23 the owner started the phase and asked for
 it to go through to an implementation, which this plan had kept apart
-("ships no table, view or command"). What exists against "What it produces"
-below:
+("ships no table, view or command"), and then decided that the result
+replaces the v1 star schema. What exists against "What it produces" below:
 
-1. The filled correspondence: `docs/WAREHOUSE_V2.md`, for one machine. The
+1. The filled correspondence: `docs/WAREHOUSE.md`, for one machine. The
    claims behind it are in the two contract documents.
 2. The schema proposal: the same document, and built
    (`src/ccutils/warehouse/`).
-3. The form of the build: decided by the owner, an ETL with change capture.
-4. The decisions for the owner: four, in the same document.
-5. A restated roadmap: `docs/ROADMAP.md`, "Next session". The release map
-   is not restated; it waits on decision 1.
+3. The form of the build: an ETL with change capture, from the lake.
+4. The decisions for the owner: four, taken on 2026-11-23.
+5. A restated roadmap: `docs/ROADMAP.md`.
 6. The acceptance test: not written.
 
 Not done, and still owed by this plan's own rules: the second machine, the

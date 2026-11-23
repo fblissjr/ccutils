@@ -27,7 +27,7 @@ from ..parsers.lake import (
     this_machine,
     write_lake,
 )
-from .utils import default_lake_root
+from .utils import default_lake_root, require_reachable
 
 LAKE_HARNESSES = ("antigravity", "claude_code")
 ALL_HARNESSES = "all"
@@ -190,6 +190,7 @@ def lake_cmd(harness, output, machine, source_root, stores, force, decode, no_th
     if harness == ALL_HARNESSES and (source_root is not None or stores):
         raise click.UsageError("--source and --store name one harness's data; run that harness by name.")
     lake_base = output if output is not None else default_lake_root()
+    require_reachable(lake_base, "The lake base")
     failed = False
     for one in harnesses:
         failed |= mirror(one, lake_base, machine=machine, source_root=source_root, stores=stores, force=force,

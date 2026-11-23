@@ -8,14 +8,12 @@ import click
 from click_option_group import optgroup
 
 from ..parsers import find_all_sessions
-from ..parsers.discovery import curate_projects
 from ..export import (
     generate_batch_html,
     generate_batch_markdown,
-    generate_duckdb_archive,
-    generate_json_archive,
 )
 from .utils import (
+    render_format,
     default_archive_output,
     maybe_open_browser,
     warn_private_best_effort,
@@ -40,9 +38,9 @@ from .utils import (
 @optgroup.option(
     "--format",
     "output_format",
-    type=click.Choice(["html", "markdown", "duckdb", "json", "both"]),
     default="html",
-    help="Output format: html (default), markdown, duckdb, json, or both (html+duckdb). duckdb/json write the v0.15 star schema.",
+    callback=render_format,
+    help="Output format: html (default) or markdown.",
 )
 @optgroup.option(
     "--open",
@@ -89,19 +87,6 @@ from .utils import (
 )
 @optgroup.group("Processing")
 @optgroup.option(
-    "-j",
-    "--jobs",
-    default=1,
-    type=int,
-    help="Parallel workers (default: 1).",
-)
-@optgroup.option(
-    "--batch-size",
-    default=10,
-    type=int,
-    help="Sessions per batch (default: 10).",
-)
-@optgroup.option(
     "-q",
     "--quiet",
     is_flag=True,
@@ -123,21 +108,18 @@ def all_cmd(
     no_agents,
     include_temp_sessions,
     private,
-    jobs,
-    batch_size,
     quiet,
     no_search_index,
 ):
-    """Convert all local Claude Code sessions to HTML, DuckDB, or JSON archives.
+    """Convert all local Claude Code sessions to an HTML or Markdown archive.
 
     Use --format to choose output:
 
     \b
     - html: Browsable HTML archive with master index and per-project pages
     - markdown: One .md transcript per session in per-project directories
-    - duckdb: DuckDB database with the v0.15 star schema
-    - json: JSON directory with the v0.15 star schema (dimensions/ + facts/)
-    - both: Generate both HTML archive and DuckDB database
+
+    The warehouse is not a conversion format: `ccutils warehouse build`.
 
     Thinking blocks and agent sessions are included by default. Use --no-thinking
     or --no-agents to exclude them.
@@ -145,18 +127,6 @@ def all_cmd(
     include_thinking = not no_thinking
     include_agents = not no_agents
 
-    # Honesty guards (mirror cli/local.py): v0.15 has no PathSanitizer wiring
-    # yet, so --private would silently produce a non-sanitized database on
-    # duckdb/json. Fail loud rather than ship the regression. Render-only
-    # formats (html, markdown) sanitize on the render path and are exempt.
-    # --no-thinking IS wired (truncates etl.log_entries;
-    # fact_messages.content_text already excludes thinking by SQL projection).
-    if output_format in ("duckdb", "json", "both") and private:
-        raise click.UsageError(
-            "--private is not yet wired through the v0.15 ETL; it only "
-            "affects the render formats (html, markdown). Either drop "
-            "--private or use --format html / --format markdown."
-        )
     if private:
         warn_private_best_effort()
 
@@ -177,17 +147,14 @@ def all_cmd(
     if not quiet:
         click.echo(f"Scanning {source}...")
 
-    # One scan, passed through to every exporter below (also the only way
-    # -p reaches them). Warehouse formats ingest everything; html/markdown
-    # apply the curated skip of warmup / no-summary sessions themselves
-    # (curate_projects inside the exporters), so for --format both the
-    # two halves intentionally cover different session sets -- the count
-    # line reports both numbers.
+    # One scan, passed through to the exporter below (also the only way -p
+    # reaches it). The exporters apply the curated skip of warmup and
+    # no-summary sessions themselves (curate_projects).
     projects = find_all_sessions(
         source,
         include_agents=include_agents,
         project_filter=project_filter,
-        include_unsummarized=output_format in ("duckdb", "json", "both"),
+        include_unsummarized=False,
         include_temp_sessions=include_temp_sessions,
     )
 
@@ -200,19 +167,7 @@ def all_cmd(
     total_sessions = sum(len(p["sessions"]) for p in projects)
 
     if not quiet:
-        if output_format == "both":
-            curated_sessions = sum(
-                len(p["sessions"]) for p in curate_projects(projects)
-            )
-            click.echo(
-                f"Found {len(projects)} projects with {total_sessions} sessions "
-                f"({curated_sessions} eligible for the HTML half; warehouse "
-                f"ingests all {total_sessions})"
-            )
-        else:
-            click.echo(
-                f"Found {len(projects)} projects with {total_sessions} sessions"
-            )
+        click.echo(f"Found {len(projects)} projects with {total_sessions} sessions")
 
     if dry_run:
         # Dry-run always outputs (it's the point of dry-run), but respects --quiet
@@ -234,36 +189,18 @@ def all_cmd(
     if not quiet:
         click.echo(f"\nGenerating archive in {output}...")
 
-    # Progress callback for non-quiet mode with enhanced stats
-    def on_progress(project_name, session_name, current, total, stats=None):
-        if quiet:
-            return
-        if stats and current % 5 == 0:
-            # Enhanced progress with stats
-            rate = stats.get("rate", 0)
-            db_size = stats.get("db_size_mb", 0)
-            rows = stats.get("rows_inserted", 0)
-            click.echo(
-                f"  [{current}/{total}] {project_name}/{session_name[:8]}... "
-                f"({rows} rows, {db_size:.1f} MB, {rate:.1f} sess/sec)"
-            )
-        elif current % 10 == 0:
+    def on_progress(project_name, session_name, current, total):
+        if not quiet and current % 10 == 0:
             click.echo(f"  Processed {current}/{total} sessions...")
 
     stats = None
-    duckdb_stats = None
 
-    # Generate HTML if requested
-    if output_format in ("html", "both"):
-        # HTML progress callback has different signature (no stats)
-        def html_progress(proj, sess, cur, tot):
-            on_progress(proj, sess, cur, tot, None)
-
+    if output_format == "html":
         stats = generate_batch_html(
             source,
             output,
             include_agents=include_agents,
-            progress_callback=html_progress,
+            progress_callback=on_progress,
             include_thinking=include_thinking,
             no_search_index=no_search_index,
             private=private,
@@ -273,58 +210,15 @@ def all_cmd(
     # Generate markdown if requested (render-only: one .md per session in
     # per-project directories, no index pages, no ETL)
     if output_format == "markdown":
-
-        def markdown_progress(proj, sess, cur, tot):
-            on_progress(proj, sess, cur, tot, None)
-
         stats = generate_batch_markdown(
             source,
             output,
             include_agents=include_agents,
             include_thinking=include_thinking,
             private=private,
-            progress_callback=markdown_progress,
-            projects=projects,
-        )
-
-    # Generate DuckDB if requested (always v0.15 star schema)
-    if output_format in ("duckdb", "both"):
-        if not quiet and output_format == "both":
-            click.echo("\nGenerating DuckDB archive...")
-
-        duckdb_stats = generate_duckdb_archive(
-            source,
-            output,
-            include_agents=include_agents,
-            include_thinking=include_thinking,
-            progress_callback=on_progress if output_format != "both" else None,
-            max_workers=jobs,
-            batch_size=batch_size,
-            private=private,
-            projects=projects,
-            scope_history=bool(project_filter),
-        )
-        if stats is None:
-            stats = duckdb_stats
-
-    # Generate JSON archive if requested (v0.15 star schema as JSON dir)
-    if output_format == "json":
-        if not quiet:
-            click.echo("Generating JSON archive...")
-        duckdb_stats = generate_json_archive(
-            source,
-            output,
-            include_agents=include_agents,
-            include_thinking=include_thinking,
             progress_callback=on_progress,
-            max_workers=jobs,
-            batch_size=batch_size,
-            private=private,
             projects=projects,
-            scope_history=bool(project_filter),
         )
-        if stats is None:
-            stats = duckdb_stats
 
     # Report any failures
     failed_sessions = (stats or {}).get("failed_sessions") or []
@@ -341,15 +235,8 @@ def all_cmd(
             f"{stats['total_sessions']} sessions"
         )
         click.echo(f"Output: {output.resolve()}")
-        if duckdb_stats:
-            if duckdb_stats.get("db_path"):
-                click.echo(f"DuckDB: {duckdb_stats['db_path']}")
-            if duckdb_stats.get("rows_inserted"):
-                click.echo(f"Rows: {duckdb_stats['rows_inserted']}")
-            if duckdb_stats.get("db_size_mb"):
-                click.echo(f"Size: {duckdb_stats['db_size_mb']:.2f} MB")
 
-    if open_browser and output_format in ("html", "both"):
+    if open_browser and output_format == "html":
         maybe_open_browser(output)
 
     # Everything that could be written has been. A build that skipped a

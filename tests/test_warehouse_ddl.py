@@ -1,7 +1,7 @@
 """Warehouse 2.0 DDL: the tables, their keys, and relationships held without constraints.
 
 The owner's rule for this schema is no foreign keys: references are declared
-as data and enforced by the build and by a view (docs/WAREHOUSE_V2.md,
+as data and enforced by the build and by a view (docs/WAREHOUSE.md,
 "Relationships without foreign keys"). These tests hold that the DDL declares
 no constraint, that every declared key and relationship names real columns,
 and that the enforcement actually fires.

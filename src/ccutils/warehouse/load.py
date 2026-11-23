@@ -1,7 +1,7 @@
 """Tier 3 loaders: one per table, reading staging only.
 
 Every loader's input is `stg.*` and nothing else: not another fact, not a
-dimension consulted for a key (docs/ETL_ARCHITECTURE.md rules 1 and 2). Keys
+dimension consulted for a key (docs/WAREHOUSE.md, "Rules for adding to it"). Keys
 are computed inline from `keys.py`. A loader knows no harness: whatever
 differs between harnesses was settled by the adapter that filled staging.
 
@@ -20,7 +20,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Callable
 
-from ccutils.etl.utils import fetch_scalar
+from ccutils.warehouse.sql import fetch_scalar
 from ccutils.warehouse import keys, vocab
 from ccutils.warehouse.merge import MergeCounts, merge
 

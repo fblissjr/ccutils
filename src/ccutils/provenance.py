@@ -1,9 +1,7 @@
 """Record-source allow-list: the provenance labels any tier may stamp.
 
-Lives outside etl/ and schemas/ so Tier 1 writers under parsers/ can validate
-their labels without importing the warehouse layers (etl.lineage pulls in the
-star-schema package). `ccutils.etl.lineage` re-exports both names, so
-warehouse code keeps importing them from there.
+Lives outside `warehouse/` so the lake writers under `parsers/` can validate
+their labels without importing the warehouse.
 """
 
 from __future__ import annotations

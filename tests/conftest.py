@@ -16,28 +16,42 @@ def isolated_claude_home(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
-def no_real_claude_home_in_global_sources(monkeypatch, isolated_claude_home):
-    """No test reads the real `~/.claude` through a global source.
+def no_real_claude_home(monkeypatch, isolated_claude_home):
+    """No test reads the real `~/.claude` through a default.
 
-    The batch drivers call `run_global_sources` with no home, which falls
-    back to `default_claude_home()`. Unpatched, every test that builds a
-    warehouse through one imported the developer's real prompt history and
-    auto memory into a temp warehouse: private data copied on every run, and
-    most of the time those tests took. A test that needs a home passes
-    `claude_home=`, or writes into `isolated_claude_home`.
+    `ccutils.paths.default_claude_home` is the one fallback, used by the
+    Claude Code lake source when no root is named. Unpatched, a test that
+    ran the lake with defaults would archive the developer's real
+    transcripts into a temp lake. A test that needs a home passes one, or
+    writes into `isolated_claude_home`.
 
     The corpus canaries are untouched: they read transcripts directly and
     never through this function.
     """
     from ccutils import paths
-    from ccutils.etl import global_sources
 
-    monkeypatch.setattr(
-        global_sources, "default_claude_home", lambda: isolated_claude_home
-    )
-    # The same fallback for everything that is not v1: the Claude Code lake
-    # source and the warehouse command read it from `ccutils.paths`.
     monkeypatch.setattr(paths, "default_claude_home", lambda: isolated_claude_home)
+
+
+@pytest.fixture(scope="session")
+def isolated_gemini_home(tmp_path_factory):
+    return tmp_path_factory.mktemp("isolated-gemini-home")
+
+
+@pytest.fixture(autouse=True)
+def no_real_gemini_home(monkeypatch, isolated_gemini_home):
+    """No test reads the real `~/.gemini` through a default.
+
+    The Antigravity lake source falls back to `stores.default_root()` when
+    no root is named, and that directory holds OAuth tokens beside the
+    transcripts. `ccutils lake all` and `warehouse build --archive` take no
+    root for it, so without this a test of either would archive the
+    developer's real conversations. The corpus canaries name their paths
+    themselves and are untouched.
+    """
+    from ccutils.parsers.antigravity import stores
+
+    monkeypatch.setattr(stores, "default_root", lambda: isolated_gemini_home)
 
 
 @pytest.fixture(autouse=True)

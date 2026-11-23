@@ -3,7 +3,7 @@
 What a build reads is decided per source unit (a fingerprint, the adapter's
 extractor version, the thinking setting) and what it writes per row (a
 content hash). These tests hold the pipeline's promises with no harness
-parsing in the way (docs/WAREHOUSE_V2.md, "The CDC pipeline").
+parsing in the way (docs/WAREHOUSE.md, "The CDC pipeline").
 """
 
 from dataclasses import dataclass, field
@@ -325,3 +325,31 @@ class TestDerivedDimensionsAreRecomputed:
         assert _steps(conn, second.build_id) == [("merge", "dim_tool")]
         third = build.run_build(conn, [adapter])
         assert _steps(conn, third.build_id) == []
+
+
+class TestSqlBindsWithoutTheSingleArrowLambda:
+    """DuckDB 2.0 rejects `x -> expr` lambdas by default, and a lockfile that
+    pins an older DuckDB accepts them. Deleting this lets a loader or an
+    adapter written with an arrow pass here and fail every unit on a fresh
+    install: the defect that once emptied every fact of a build that exited 0."""
+
+    def test_both_adapters_load_with_the_arrow_turned_off(self, conn, tmp_path):
+        import helpers_warehouse as h
+        from ccutils.warehouse.sources.antigravity import AntigravityAdapter
+
+        conn.execute("SET lambda_syntax = 'DISABLE_SINGLE_ARROW'")
+        projects = tmp_path / "claude" / "projects"
+        content = [{"type": "text", "text": "file-a"}, {"type": "image", "source": {}}, {"type": "text", "text": "file-b"}]
+        h.write_transcript(projects, h.root_relpath(), [
+            h.prompt("u1", 1, [{"type": "text", "text": "list"}, {"type": "text", "text": "them"}]),
+            h.assistant("a1", 2, [h.tool_use("t1", "Read", file_path="x")]),
+            h.tool_result("u2", 3, "t1", content)])
+        lake = h.mirror_and_decode(h.make_agy_home(tmp_path / "gemini"), tmp_path / "lake")
+        result = build.run_build(conn, [h.claude_adapter(projects), AntigravityAdapter(lake)])
+        assert (result.status, result.units_failed, result.batches_retried) == ("success", 0, 0)
+        # What the lambdas compute, not only that the build finished.
+        assert conn.execute(
+            "SELECT e.text FROM fact_event e JOIN dim_session s USING (session_key) "
+            "WHERE s.harness = 'claude_code' AND e.event_kind = 'user_message'").fetchall() == [("list\nthem",)]
+        assert conn.execute("SELECT result_text FROM fact_tool_call WHERE native_call_id = 't1'").fetchone() == (
+            "file-a\nfile-b",)

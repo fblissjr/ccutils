@@ -19,9 +19,9 @@ from pathlib import Path
 
 import click
 
-from .utils import default_archive_output
+from .utils import default_warehouse_output, require_reachable
 
-WAREHOUSE_NAME = "archive.duckdb"
+WAREHOUSE_NAME = "warehouse.duckdb"
 
 
 def resolve_warehouse(output: str | None) -> Path:
@@ -33,7 +33,7 @@ def resolve_warehouse(output: str | None) -> Path:
     thing to try.
     """
     if output is None:
-        return default_archive_output() / WAREHOUSE_NAME
+        return default_warehouse_output() / WAREHOUSE_NAME
     path = Path(output).expanduser()
     if path.suffix == ".duckdb":
         return path
@@ -47,23 +47,24 @@ def resolve_warehouse(output: str | None) -> Path:
     type=click.Path(),
     default=None,
     help=(
-        "Directory holding the warehouse (default: the archive directory "
-        "ccutils writes to). A path to a .duckdb file also works."
+        "Directory holding the warehouse (default: where `ccutils warehouse "
+        "build` writes). A path to a .duckdb file also works."
     ),
 )
 def open_cmd(output):
     """Open a built warehouse in the DuckDB SQL UI.
 
     Launches `duckdb -ui` against the warehouse. It does not build one --
-    run a conversion with `--format duckdb` first.
+    run `ccutils warehouse build` first.
     """
     warehouse = resolve_warehouse(output)
+    require_reachable(warehouse.parent, "The warehouse directory")
 
     if not warehouse.exists():
         raise click.ClickException(
             f"No warehouse at {warehouse}.\n"
             "Build one first, for example:\n"
-            f"  ccutils --source --format duckdb -o {warehouse.parent}"
+            f"  ccutils warehouse build -o {warehouse.parent}"
         )
 
     duckdb_bin = shutil.which("duckdb")

@@ -187,23 +187,91 @@ class TestFailuresAreLoud:
             ("antigravity", MACHINE), ("claude_code", MACHINE), ("claude_code", "box-b")]
 
 
+class TestALakeOnAnotherVolume:
+    """The lake and the warehouse can sit behind a symlink, on a volume that
+    is not always mounted. Deleting this lets a run with the volume gone
+    fail as "File exists", or worse, start a second lake somewhere else."""
+
+    def _linked(self, world, tmp_path):
+        volume = tmp_path / "volume"
+        (volume / "lake").mkdir(parents=True)
+        (volume / "warehouse").mkdir()
+        (tmp_path / "links").mkdir()
+        for name in ("lake", "warehouse"):
+            (tmp_path / "links" / name).symlink_to(volume / name)
+        return {**world, "lake": tmp_path / "links" / "lake", "out": tmp_path / "links" / "warehouse"}, volume
+
+    def test_everything_lands_on_the_volume_and_the_links_stay_links(self, world, tmp_path):
+        linked, volume = self._linked(world, tmp_path)
+        assert _archive(linked).exit_code == 0
+        assert (volume / "lake" / f"machine={MACHINE}" / "claude_code" / "_manifest.parquet").exists()
+        assert (volume / "warehouse" / "warehouse.duckdb").exists()
+        assert linked["lake"].is_symlink() and linked["out"].is_symlink()
+        assert "4 unchanged" in _archive(linked).output
+
+    def test_a_volume_that_is_gone_is_said_and_nothing_is_written(self, world, tmp_path):
+        linked, volume = self._linked(world, tmp_path)
+        assert _archive(linked).exit_code == 0
+        volume.rename(tmp_path / "unmounted")
+        for result in (_archive(linked), _run(linked),
+                       CliRunner().invoke(cli, ["lake", "claude_code", "-o", str(linked["lake"]),
+                                                "--source", str(world["home"]), "--no-repo-read"])):
+            assert result.exit_code == 1, result.output
+            assert "is not there" in result.output and "mounted" in result.output, result.output
+            assert result.exception is None or isinstance(result.exception, SystemExit), repr(result.exception)
+        assert sorted(p.name for p in (tmp_path / "links").iterdir()) == ["lake", "warehouse"]
+        assert not volume.exists()
+        (tmp_path / "unmounted").rename(volume)
+        back = _archive(linked)
+        assert back.exit_code == 0 and "4 unchanged" in back.output
+
+    def test_a_link_higher_up_the_path_counts_too(self, world, tmp_path):
+        """`~/.ccutils` itself linked to the volume, the lake a plain directory inside it."""
+        volume = tmp_path / "volume"
+        volume.mkdir()
+        (tmp_path / "dot").symlink_to(volume)
+        linked = {**world, "lake": tmp_path / "dot" / "lake", "out": tmp_path / "dot" / "warehouse"}
+        assert _archive(linked).exit_code == 0
+        volume.rename(tmp_path / "unmounted")
+        result = _run(linked)
+        assert result.exit_code == 1 and "is not there" in result.output
+        opened = CliRunner().invoke(cli, ["open", "-o", str(linked["out"])])
+        assert opened.exit_code == 1 and "is not there" in opened.output
+
+
 class TestLakeAll:
     """Deleting this lets `ccutils lake all` archive one harness and say it did both."""
 
-    def test_one_command_archives_both_harnesses(self, world, tmp_path):
+    def test_one_command_archives_both_harnesses(self, world, tmp_path, monkeypatch):
+        """`all` takes no source: each harness reads its own default root."""
+        from ccutils import paths
+        from ccutils.parsers.antigravity import stores
+
+        monkeypatch.setattr(paths, "default_claude_home", lambda: world["home"])
+        monkeypatch.setattr(stores, "default_root", lambda: world["gemini"])
         lake = tmp_path / "lake-all"
-        # Each harness reads its own default root; the Claude home is the
-        # suite's isolated one, so the transcript is written there.
-        result = CliRunner().invoke(cli, ["lake", "claude_code", "-o", str(lake), "--machine", MACHINE,
-                                          "--source", str(world["home"]), "--no-repo-read"])
+        result = CliRunner().invoke(cli, ["lake", "all", "-o", str(lake), "--machine", MACHINE, "--decode",
+                                          "--no-repo-read"])
         assert result.exit_code == 0, result.output
-        result = CliRunner().invoke(cli, ["lake", "antigravity", "-o", str(lake), "--source", str(world["gemini"]),
-                                          "--decode"])
+        for harness in ("claude_code", "antigravity", shaped.SHAPED_DIR):
+            assert (lake / f"machine={MACHINE}" / harness).is_dir(), harness
+        again = CliRunner().invoke(cli, ["lake", "all", "-o", str(lake)])
+        assert again.exit_code == 0 and again.output.count("written 0") == 2, again.output
+        built = CliRunner().invoke(cli, ["warehouse", "build", "-o", str(world["out"]), "--lake", str(lake)])
+        assert built.exit_code == 0 and "4 discovered; 4 new" in built.output, built.output
+
+    def test_archive_with_no_roots_named_reads_the_defaults(self, world, tmp_path, monkeypatch):
+        from ccutils import paths
+        from ccutils.parsers.antigravity import stores
+
+        monkeypatch.setattr(paths, "default_claude_home", lambda: world["home"])
+        monkeypatch.setattr(stores, "default_root", lambda: world["gemini"])
+        lake = tmp_path / "lake-defaults"
+        result = CliRunner().invoke(cli, ["warehouse", "build", "-o", str(world["out"]), "--lake", str(lake),
+                                          "--archive", "--machine", MACHINE, "--no-repo-read"])
         assert result.exit_code == 0, result.output
-        for harness in ("claude_code", "antigravity"):
-            assert (lake / f"machine={MACHINE}" / harness / "_manifest.parquet").exists(), harness
-        again = CliRunner().invoke(cli, ["lake", "claude_code", "-o", str(lake), "--source", str(world["home"])])
-        assert "written 0  unchanged 1" in again.output
+        assert _query(world, "SELECT harness, count(*) FROM dim_session GROUP BY ALL ORDER BY 1") == [
+            ("antigravity", 3), ("claude_code", 1)]
 
     def test_all_refuses_one_harnesss_source(self, world, tmp_path):
         result = CliRunner().invoke(cli, ["lake", "all", "-o", str(tmp_path / "l"), "--source", str(world["home"])])

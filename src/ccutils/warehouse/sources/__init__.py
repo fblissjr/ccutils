@@ -30,7 +30,7 @@ class Adapter(Protocol):
     harness: str
     record_source: str
     # Bump when what `stage` writes for an unchanged source changes: every
-    # unit is then read again (docs/WAREHOUSE_V2.md, "The CDC pipeline").
+    # unit is then read again (docs/WAREHOUSE.md, "The CDC pipeline").
     extractor_version: int
 
     def discover(self) -> list[Unit]:

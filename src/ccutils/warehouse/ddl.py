@@ -16,7 +16,7 @@ There is no upgrade path (CLAUDE.md, "No migrations from the past"). A file
 whose tables differ from this DDL is refused with a rebuild instruction.
 Changing a table means editing its CREATE TABLE here and nothing else.
 
-Column ground truth is this file. docs/WAREHOUSE_V2.md says why each object
+Column ground truth is this file. docs/WAREHOUSE.md says why each object
 exists.
 """
 
@@ -27,8 +27,7 @@ from dataclasses import dataclass
 import duckdb
 
 from ccutils._version import PARSER_VERSION
-from ccutils.etl.utils import fetch_scalar
-from ccutils.schemas.star.utils import get_time_of_day
+from ccutils.warehouse.sql import fetch_scalar
 
 
 class WarehouseSchemaMismatch(RuntimeError):
@@ -607,12 +606,24 @@ def _create_tables(conn) -> None:
         conn.execute(statement)
 
 
+def time_of_day(hour: int) -> str:
+    """The label of an hour of the day, the one definition `dim_time` is seeded from."""
+    if hour < 6:
+        return "night"
+    if hour < 12:
+        return "morning"
+    if hour < 18:
+        return "afternoon"
+    return "evening"
+
+
 def _seed_dim_time(conn) -> None:
     """The 1,440 minutes, in one set-based INSERT (CLAUDE.md: `executemany`
-    runs a row at a time). `time_of_day` comes from the v1 definition."""
+    runs a row at a time). The labels are passed in as values, so no second
+    copy of `time_of_day`'s thresholds lives in SQL."""
     if fetch_scalar(conn, "SELECT count(*) FROM dim_time") >= 1440:
         return
-    labels = [(hour, get_time_of_day(hour)) for hour in range(24)]
+    labels = [(hour, time_of_day(hour)) for hour in range(24)]
     conn.execute(
         f"""
         INSERT INTO dim_time

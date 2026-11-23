@@ -43,18 +43,6 @@ from .claude_ai import (
 )
 
 
-from .history import (
-    HistoryEntry,
-    iter_history_entries,
-)
-
-from .schema_inspector import (
-    format_schema,
-    infer_schema,
-    inspect_export_directory,
-    inspect_json_file,
-)
-
 __all__ = [
     # Session parsing
     "extract_searchable_content",
@@ -87,11 +75,5 @@ __all__ = [
     "load_export_files",
     "parse_claude_ai_export",
     # History
-    "HistoryEntry",
-    "iter_history_entries",
     # Schema inspection
-    "format_schema",
-    "infer_schema",
-    "inspect_export_directory",
-    "inspect_json_file",
 ]

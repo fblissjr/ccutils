@@ -120,56 +120,39 @@ class TestAssistantBlockShape:
     MAX_VIOLATION_RATE = 0.001
 
     def test_all_text_blocks_are_captured(self, tmp_path):
-        """The requirement that actually matters, through the real ETL.
+        """The requirement that actually matters, through the real pipeline.
 
         The first version of this test built a dict literal and
         list-comprehended the text blocks back out of it -- it asserted that
         a list comprehension works, and would have passed unchanged if the
-        SQL projection dropped every text block. Its docstring pointed at an
-        ETL assertion elsewhere that did not exist. A test audit run the same
-        morning classifies precisely that shape as decorative.
+        projection dropped every text block.
 
-        So this one runs the pipeline. An entry carrying
-        [text, thinking, tool_use, text] -- the real multi-block shape, 17 of
-        which exist in the corpus -- must yield BOTH prose blocks in
-        content_text, or claim 2's consequence ("a NULL content_text on a
-        tool-carrying row is the format, not a loss") is false.
+        So this one archives a transcript and builds the warehouse from it.
+        An entry carrying [text, thinking, tool_use, text] -- the real
+        multi-block shape -- must yield BOTH prose blocks, each as its own
+        event, or claim 2's consequence (a block is never lost to another
+        block of its entry) is false.
         """
-        import json as _json
+        import helpers_warehouse as h
+        from ccutils.warehouse import build, ddl
 
-        from ccutils import create_star_schema
-        from ccutils.etl.orchestrator import run_v15_etl
-
-        src = tmp_path / "proj" / "mb.jsonl"
-        src.parent.mkdir(parents=True, exist_ok=True)
-        src.write_text("\n".join(_json.dumps(e) for e in [
-            {"type": "user", "uuid": "u1", "sessionId": "mb",
-             "timestamp": "2026-01-15T10:00:00.000Z", "cwd": "/w",
-             "message": {"role": "user", "content": "go"}},
-            {"type": "assistant", "uuid": "a1", "parentUuid": "u1",
-             "sessionId": "mb", "timestamp": "2026-01-15T10:00:01.000Z",
-             "message": {"role": "assistant", "model": "claude-opus-5",
-                         "content": [
-                             {"type": "text", "text": "FIRST PROSE"},
-                             {"type": "thinking", "thinking": ""},
-                             {"type": "tool_use", "id": "t1", "name": "Bash",
-                              "input": {"command": "ls"}},
-                             {"type": "text", "text": "SECOND PROSE"}]}},
-        ]))
-
-        conn = create_star_schema(tmp_path / "mb.duckdb")
-        run_v15_etl(conn, src, project_name="x",
-                    parquet_lake_root=tmp_path / "lake")
-        text, blocks = conn.execute(
-            "SELECT content_text, content_block_count FROM fact_messages "
-            "WHERE message_type = 'assistant'"
-        ).fetchone()
+        projects = tmp_path / "claude" / "projects"
+        h.write_transcript(projects, h.root_relpath(), [
+            h.prompt("u1", 1, "go"),
+            h.assistant("a1", 2, [h.text("FIRST PROSE"), h.thinking(""),
+                                  h.tool_use("t1", "Bash", command="ls"), h.text("SECOND PROSE")]),
+        ])
+        conn = ddl.open_warehouse(":memory:")
+        build.run_build(conn, [h.claude_adapter(projects)])
+        rows = conn.execute(
+            "SELECT sub_ordinal, event_kind, text FROM fact_event WHERE native_type = 'assistant' "
+            "ORDER BY sub_ordinal").fetchall()
         conn.close()
 
-        assert blocks == 4
-        assert "FIRST PROSE" in text and "SECOND PROSE" in text, (
-            f"multi-block prose was dropped: {text!r}"
-        )
+        assert rows == [
+            (0, "assistant_message", "FIRST PROSE"), (1, "thinking", None),
+            (2, "tool_call", None), (3, "assistant_message", "SECOND PROSE"),
+        ], f"a block of a multi-block entry was dropped or merged: {rows!r}"
 
     def test_multi_block_entries_stay_a_rounding_error(self):
         """Corpus-wide, not sampled: 17 in 198,230 when this was written.
@@ -625,65 +608,45 @@ class TestToolResultPayloadPresence:
         assert tool_result_payload_counts(entries) == (4, 4)
 
     def test_a_result_without_the_payload_keeps_its_row_and_its_text(self, tmp_path):
-        """What ccutils does with the gap, through the real ETL.
+        """What ccutils does with the gap, through the real pipeline.
 
         Two Read calls in an agent transcript, the shape the corpus holds:
         one result whose entry states toolUseResult and one whose entry does
-        not. Both must land in fact_tool_calls with their result text. Only
-        the first has a payload and the column typed from it, and the second
-        is found by the predicate docs/JSONL_CONTRACT.md claim 11 gives. If
-        this fails, either a result is being dropped for lacking a payload or
-        a typed column is being filled from somewhere the claim does not say.
+        not. Both must land in fact_tool_call with their result text. Only
+        the first has a payload, and the second is found by the predicate
+        docs/JSONL_CONTRACT.md claim 11 gives. If this fails, either a result
+        is being dropped for lacking a payload or a payload is being filled
+        from somewhere the claim does not say.
         """
-        from ccutils import create_star_schema
-        from ccutils.etl.orchestrator import run_v15_etl
+        import helpers_warehouse as h
+        from ccutils.warehouse import build, ddl
 
-        agent_dir = tmp_path / "projects" / "-work-demo" / "parent-1" / "subagents"
-        agent_dir.mkdir(parents=True)
-        src = agent_dir / "agent-abc.jsonl"
-
-        def entry(kind, uuid, second, content, **extra):
-            return {"type": kind, "uuid": uuid, "sessionId": "parent-1",
-                    "isSidechain": True, "agentId": "abc", "version": "2.1.153",
-                    "timestamp": f"2026-05-20T10:00:{second:02d}.000Z", "cwd": "/work",
-                    "message": {"role": kind, "content": content,
-                                **({"model": "claude-opus-4-7"} if kind == "assistant" else {})},
-                    **extra}
-
-        def read_call(tool_id, path):
-            return [{"type": "tool_use", "id": tool_id, "name": "Read",
-                     "input": {"file_path": path}}]
-
-        def read_result(tool_id, text):
-            return [{"type": "tool_result", "tool_use_id": tool_id, "content": text}]
-
-        src.write_text("\n".join(json.dumps(e) for e in [
-            entry("user", "u1", 0, "read both files"),
-            entry("assistant", "a1", 1, read_call("t-stated", "/work/a.py")),
-            entry("user", "r1", 2, read_result("t-stated", "FIRST BODY"),
-                  toolUseResult={"type": "text", "file": {
-                      "filePath": "/work/a.py", "content": "FIRST BODY",
-                      "numLines": 7, "startLine": 1, "totalLines": 7}}),
-            entry("assistant", "a2", 3, read_call("t-missing", "/work/b.py")),
-            entry("user", "r2", 4, read_result("t-missing", "SECOND BODY")),
-        ]))
-
-        conn = create_star_schema(tmp_path / "payload.duckdb")
-        run_v15_etl(conn, src, project_name="demo", parquet_lake_root=tmp_path / "lake")
+        projects = tmp_path / "claude" / "projects"
+        h.write_transcript(projects, h.agent_relpath("abc"), [
+            h.prompt("u1", 0, "read both files", agent_id="abc"),
+            h.assistant("a1", 1, [h.tool_use("t-stated", "Read", file_path="/work/a.py")], agent_id="abc"),
+            h.tool_result("r1", 2, "t-stated", "FIRST BODY", agent_id="abc",
+                          payload={"type": "text", "file": {"filePath": "/work/a.py", "numLines": 7}}),
+            h.assistant("a2", 3, [h.tool_use("t-missing", "Read", file_path="/work/b.py")], msg_id="msg_2",
+                        agent_id="abc"),
+            h.tool_result("r2", 4, "t-missing", "SECOND BODY", agent_id="abc"),
+        ])
+        conn = ddl.open_warehouse(":memory:")
+        build.run_build(conn, [h.claude_adapter(projects)])
         rows = conn.execute(
-            "SELECT tool_use_id, result_entry_id IS NOT NULL, result_content_text, "
-            "       result_payload_json IS NOT NULL, read_num_lines "
-            "FROM fact_tool_calls WHERE NOT is_deleted ORDER BY tool_use_id"
+            "SELECT native_call_id, has_result, result_text, result_payload_json IS NOT NULL, is_error, "
+            "       json_extract_string(result_payload_json, '$.file.numLines') "
+            "FROM fact_tool_call WHERE NOT is_deleted ORDER BY native_call_id"
         ).fetchall()
         unstated = conn.execute(
-            "SELECT tool_use_id FROM fact_tool_calls WHERE NOT is_deleted "
-            "AND result_entry_id IS NOT NULL AND result_payload_json IS NULL"
+            "SELECT native_call_id FROM fact_tool_call WHERE NOT is_deleted "
+            "AND has_result AND result_payload_json IS NULL"
         ).fetchall()
         conn.close()
 
         assert rows == [
-            ("t-missing", True, "SECOND BODY", False, None),
-            ("t-stated", True, "FIRST BODY", True, 7),
+            ("t-missing", True, "SECOND BODY", False, False, None),
+            ("t-stated", True, "FIRST BODY", True, False, "7"),
         ]
         assert unstated == [("t-missing",)]
 

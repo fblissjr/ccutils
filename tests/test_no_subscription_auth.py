@@ -44,7 +44,7 @@ def _source_files():
 def test_scan_reaches_the_source_tree():
     """A scan over zero files passes vacuously; make sure it has files."""
     files = _source_files()
-    assert len(files) > 50, f"expected the ccutils source tree, found {files}"
+    assert len(files) > 30, f"expected the ccutils source tree, found {files}"
     assert SRC_ROOT / "cli" / "__init__.py" in files
 
 

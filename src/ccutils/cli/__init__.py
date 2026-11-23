@@ -6,8 +6,6 @@ from click_default_group import DefaultGroup
 from .local import convert_cmd
 from .import_cmd import import_cmd
 from .open_cmd import open_cmd
-from .audit_cmd import audit_cmd
-from .guide_cmd import guide_cmd
 from .lake_cmd import lake_cmd
 from .warehouse_cmd import warehouse_cmd
 
@@ -15,34 +13,31 @@ from .warehouse_cmd import warehouse_cmd
 @click.group(cls=DefaultGroup, default="convert", default_if_no_args=True)
 @click.version_option(None, "-v", "--version", package_name="ccutils")
 def cli():
-    """Convert Claude Code sessions to HTML pages or DuckDB warehouses.
+    """Render Claude Code sessions, archive agent harnesses, build the warehouse.
 
-    One command does the converting: no arguments picks sessions
+    Converting is the default command: no arguments picks sessions
     interactively, PATHS converts the files you name, and --source walks
-    everything under a directory.
+    everything under a directory. `lake` archives a harness's transcripts,
+    and `warehouse build` builds one star schema from the lake.
     """
     pass
 
 
-# One conversion command (the default), plus the ones that are not
-# conversion: importing a Claude.ai export, opening what was built, auditing
-# and describing a warehouse, and `lake`, which mirrors another harness's
-# native store into the Tier 1 Parquet lake (experimental; no warehouse).
+# One conversion command (the default) for the render formats, plus the ones
+# that are not conversion: importing a Claude.ai export, `lake`, which
+# archives a harness's native store into the Parquet lake, `warehouse`, which
+# builds the star schema from that lake, and `open`, which launches a SQL UI
+# on it.
 #
 # `local`, `all`, `convert`, `web` and `schema` were removed in 0.20.0 with
-# no aliases. `local` and `all` were one operation split by scope, and the
-# split is what let their behaviour drift -- global post-loop sources ran on
-# one path and not the other. `web` and `schema` were deleted outright: one
-# read a different data source through an undocumented API, the other was a
-# generic JSON introspector, and neither had a path to the warehouse.
+# no aliases, and `audit` and `guide` went with the v1 warehouse they checked
+# and described. Each removed name is a tombstone below.
 cli.add_command(convert_cmd, "convert")
 cli.add_command(import_cmd, "import")
 cli.add_command(open_cmd, "open")
-cli.add_command(audit_cmd, "audit")
-cli.add_command(guide_cmd, "guide")
 cli.add_command(lake_cmd, "lake")
 # `warehouse` builds warehouse 2.0 (experimental): both harnesses, every
-# machine in the lake, incremental. docs/WAREHOUSE_V2.md.
+# machine in the lake, incremental. docs/WAREHOUSE.md.
 cli.add_command(warehouse_cmd, "warehouse")
 
 
@@ -55,14 +50,18 @@ cli.add_command(warehouse_cmd, "warehouse")
 # do. `ccutils local` on its own was no better, failing with "File not
 # found: local" and leaving the user to guess why.
 _REMOVED = {
-    "local": "ccutils (no arguments picks sessions; PATHS converts them)",
-    "all": "ccutils --source",
-    "web": None,
-    "schema": None,
+    "local": ("0.20.0", "ccutils (no arguments picks sessions; PATHS converts them)"),
+    "all": ("0.20.0", "ccutils --source"),
+    "web": ("0.20.0", None),
+    "schema": ("0.20.0", None),
+    # They audited and described the v1 warehouse. The current one states
+    # its own unresolved references: `SELECT * FROM etl.relationship_violations`.
+    "audit": ("the v1 warehouse", "ccutils warehouse build, then query etl.relationship_violations"),
+    "guide": ("the v1 warehouse", None),
 }
 
 
-def _tombstone(name, replacement):
+def _tombstone(name, removed_with, replacement):
     @click.command(
         name,
         context_settings={"ignore_unknown_options": True,
@@ -70,20 +69,17 @@ def _tombstone(name, replacement):
     )
     @click.argument("ignored", nargs=-1, type=click.UNPROCESSED)
     def _cmd(ignored):
+        when = f"in {removed_with}" if removed_with[0].isdigit() else f"with {removed_with}"
         if replacement:
-            raise click.UsageError(
-                f"`ccutils {name}` was removed in 0.20.0. Use: {replacement}"
-            )
-        raise click.UsageError(
-            f"`ccutils {name}` was removed in 0.20.0 and has no replacement."
-        )
+            raise click.UsageError(f"`ccutils {name}` was removed {when}. Use: {replacement}")
+        raise click.UsageError(f"`ccutils {name}` was removed {when} and has no replacement.")
 
     _cmd.hidden = True
     return _cmd
 
 
-for _name, _replacement in _REMOVED.items():
-    cli.add_command(_tombstone(_name, _replacement), _name)
+for _name, (_removed_with, _replacement) in _REMOVED.items():
+    cli.add_command(_tombstone(_name, _removed_with, _replacement), _name)
 
 
 def main():

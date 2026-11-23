@@ -8,6 +8,13 @@ every assumption here is a bet. The bets are written down so that when one
 stops being true, the failure is a named canary going red rather than a number
 looking wrong to somebody months later.
 
+**About the "Consequence" lines.** Those written before 2026-11-23 name
+tables of the v1 warehouse (`fact_messages`, `fact_tool_calls`,
+`dim_session.fork_cut_timestamp`, the `semantic_` views), which was removed
+that day. The claims and their measurements are about the source and stand.
+What the current warehouse does with each is in `docs/WAREHOUSE.md`, and
+claims 14 to 18 are written against it.
+
 **Every claim carries the measurement that supports it.** A claim without one is
 marked as such and should be treated as a guess. Re-run the measurements rather
 than trusting the numbers; they were taken on one machine's corpus at one time.
@@ -405,8 +412,8 @@ directories.
   one candidate: `relocated` entries exist and are not read).
 - Consequence: warehouse 2.0 identifies a root session by its file's place
   below the projects directory, `<project-dir>/<uuid>`, and never by the uuid
-  alone (`docs/WAREHOUSE_V2.md`, "Identity and keys"). The v1 warehouse keys
-  on the uuid, where the two files merge into one session.
+  alone (`docs/WAREHOUSE.md`, "Identity and keys"). The v1 warehouse keyed
+  on the uuid, where the two files merged into one session.
 - Canary: none. A key that is too short does not fail: it merges.
 
 ## 15. An agent id repeats under different parents, and a parent's transcript goes while its agents stay
@@ -420,13 +427,12 @@ directories.
   files are older than every root transcript on that machine, so it reads as
   a cleanup that takes root transcripts and leaves their directories.
 - Consequence: `agent-<id>` alone is not an identity. Warehouse 2.0 keys an
-  agent on its file's place, parent included. The v1 warehouse keys on
-  `agent-<id>` and merges the collisions.
+  agent on its file's place, parent included. The v1 warehouse keyed on
+  `agent-<id>` and merged the collisions.
 - Consequence: a parent reference that does not resolve is the normal case,
   not a defect, and is declared optional (`warehouse/ddl.py::RELATIONSHIPS`).
-- Consequence: Claude Code's own store is not durable. A warehouse that is
-  rebuilt from it loses what was removed since the last build, which is the
-  case for archiving it (`docs/WAREHOUSE_V2.md`, decision 2).
+- Consequence: Claude Code's own store is not durable, so it is archived
+  (`ccutils lake claude_code`) and the warehouse is built from the archive.
 - Canary: none. `tests/test_warehouse_claude_code.py::TestSessionIdentity`
   holds the first consequence on a fixture.
 
@@ -460,10 +466,10 @@ not equal.
   first entries' output tokens fall well short of the last entries'. Counts
   are in the same `CHANGELOG.md` entry.
 - Consequence: warehouse 2.0 reads a response's usage from its last entry.
-- Consequence: the v1 `fact_token_usage` keeps a response's FIRST entry
-  (`etl/fact_token_usage.py`, the `QUALIFY ... ORDER BY sequence_num`), so
-  its output tokens are understated for those responses. Recorded as a
-  defect in `docs/ROADMAP.md`; not fixed there.
+- Consequence: the v1 `fact_token_usage` kept a response's FIRST entry, so
+  every output-token figure it gave was understated for those responses. It
+  was removed with v1 before being fixed; a figure taken from a v1 warehouse
+  should be read with that in mind.
 - Canary: none. `tests/test_warehouse_claude_code.py::TestUsage` holds the
   reading on a fixture.
 

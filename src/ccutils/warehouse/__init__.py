@@ -1,9 +1,9 @@
-"""Warehouse 2.0: one star schema for every harness and machine.
+"""The warehouse: one star schema for every harness and machine.
 
-EXPERIMENTAL and outside semver. Design, keys, the CDC pipeline and the open
-decisions are in docs/WAREHOUSE_V2.md. The v1 star schema
-(`ccutils.schemas.star`, `ccutils.etl`) is separate and untouched by this
-package.
+EXPERIMENTAL and outside semver. Design, keys, the CDC pipeline and what is
+still open are in docs/WAREHOUSE.md. It is built from the lake and from
+nothing else (`ccutils lake`, `ccutils warehouse build`). It replaced the v1
+star schema, which was removed on 2026-11-23.
 
 Layout:
     keys.py      one formula per surrogate key, Python and SQL forms

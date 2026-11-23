@@ -1,7 +1,7 @@
 """The warehouse 2.0 merge: insert, update, soft-delete, by natural key.
 
 `merge.merge` is the one way a row reaches a keyed table. It is the row-grain
-half of the CDC pipeline (docs/WAREHOUSE_V2.md): a row is rewritten only when
+half of the CDC pipeline (docs/WAREHOUSE.md): a row is rewritten only when
 its content hash differs, and a row is soft-deleted only when it belongs to a
 unit of the batch being loaded and that batch no longer produces it.
 """

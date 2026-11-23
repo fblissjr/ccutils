@@ -1,22 +1,47 @@
-"""Every SQL statement docs/WAREHOUSE_V2.md shows a reader binds against the DDL.
+"""Every SQL statement the tracked docs show a reader binds against the DDL.
 
-The same check `tests/test_query_recipes.py` makes for the v1 warehouse, and
-for the same reason: a recipe is an instruction an agent copies, and nothing
-else connects it to the schema. An empty warehouse is enough, since DuckDB
-binds every name before it looks at a row.
+A recipe is an instruction an agent copies, and nothing else connects it to
+the schema. An empty warehouse is enough: DuckDB binds every table and column
+name before it looks at a row, so a recipe naming something that is not there
+fails here whatever the data holds. What this cannot see is a recipe that
+still binds and now means something else; that stays a review job.
 
-Delete this and the document drifts from the schema one rename at a time.
+Delete this and the docs drift from the schema one rename at a time.
 """
 
+import re
 from pathlib import Path
 
 import duckdb
 import pytest
 
 from ccutils.warehouse import ddl
-from test_query_recipes import sql_statements
 
-DOC = Path(__file__).resolve().parents[1] / "docs" / "WAREHOUSE_V2.md"
+REPO = Path(__file__).resolve().parents[1]
+DOC = REPO / "docs" / "WAREHOUSE.md"
+# Every tracked document that shows SQL to copy.
+RECIPE_FILES = [DOC, REPO / "README.md"]
+
+_SQL_BLOCK = re.compile(r"^```sql\n(.*?)^```", re.M | re.S)
+
+
+def sql_statements(markdown: str) -> list[str]:
+    """Each statement of each ```sql block, comments dropped.
+
+    Comments go before the split because a recipe's trailing comment may
+    hold a semicolon. No recipe carries `--` inside a string literal; if one
+    ever does, it fails loudly here as a parse error rather than slipping by.
+    """
+    statements = []
+    for block in _SQL_BLOCK.findall(markdown):
+        code = "\n".join(line.split("--", 1)[0] for line in block.splitlines())
+        statements += [s.strip() for s in code.split(";") if s.strip()]
+    return statements
+
+
+def _all_statements() -> list:
+    return [pytest.param(statement, id=f"{path.name}:{i}")
+            for path in RECIPE_FILES for i, statement in enumerate(sql_statements(path.read_text()))]
 
 
 @pytest.fixture(scope="module")
@@ -31,7 +56,7 @@ def test_the_document_has_recipes_to_check():
     assert len(sql_statements(DOC.read_text())) >= 8
 
 
-@pytest.mark.parametrize("statement", sql_statements(DOC.read_text()))
+@pytest.mark.parametrize("statement", _all_statements())
 def test_recipe_binds_against_the_warehouse_schema(warehouse, statement):
     try:
         warehouse.execute(statement).fetchall()

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from click.testing import CliRunner
 
 from ccutils.cli import cli
@@ -45,6 +46,8 @@ class TestRemovedCommands:
     # conversion command. What the restructure removes is the duplicate, and
     # the local/all split that let the two paths drift apart.
     REMOVED = ("local", "all", "web", "schema")
+    # Went with the v1 warehouse they audited and described.
+    REMOVED_WITH_V1 = ("audit", "guide")
 
     def test_removed_names_fail_loudly(self):
         """A removed command must not silently redirect.
@@ -59,6 +62,11 @@ class TestRemovedCommands:
             result = runner.invoke(cli, [name, "--help"])
             assert result.exit_code != 0, f"`ccutils {name} --help` still works"
             assert "removed in 0.20.0" in result.output, name
+        for name in self.REMOVED_WITH_V1:
+            for argv in ([name], [name, "--help"], [name, "-o", "somewhere"]):
+                result = runner.invoke(cli, argv)
+                assert result.exit_code == 2, f"`ccutils {' '.join(argv)}` still works"
+                assert "removed with the v1 warehouse" in result.output, argv
 
     def test_removed_names_say_what_to_use_instead(self):
         runner = CliRunner()
@@ -68,6 +76,8 @@ class TestRemovedCommands:
         # pointing at something that does not do the same job.
         assert "no replacement" in runner.invoke(cli, ["web"]).output
         assert "no replacement" in runner.invoke(cli, ["schema"]).output
+        assert "etl.relationship_violations" in runner.invoke(cli, ["audit"]).output
+        assert "no replacement" in runner.invoke(cli, ["guide"]).output
 
     def test_help_lists_only_the_surviving_subcommands(self):
         runner = CliRunner()
@@ -75,47 +85,54 @@ class TestRemovedCommands:
 
         assert result.exit_code == 0
         commands = result.output.split("Commands:")[-1]
-        for kept in ("convert", "import", "open"):
+        for kept in ("convert", "import", "open", "lake", "warehouse"):
             assert kept in commands
-        for gone in self.REMOVED:
+        for gone in (*self.REMOVED, *self.REMOVED_WITH_V1):
             assert f"  {gone}" not in commands, f"{gone} still advertised"
 
 
-class TestRemovedEmbed:
-    """`--embed` and the ColBERT pipeline behind it are gone (1.0.0).
+class TestRemovedWarehouseFormats:
+    """`--format duckdb`, `json` and `both` built the v1 warehouse. Deleting
+    this lets one of them be accepted again and write nothing, or fail with
+    a bare "invalid choice" that does not say where the warehouse went."""
 
-    What it wrote had no reader: `fact_session_embeddings` stored a
-    mean-pooled ColBERT vector, which throws away the late interaction that
-    is the reason to use ColBERT, and nothing queried it; `cluster_sessions`
-    was never called; `match_delegations` wrote into `fact_agent_delegations`,
-    which is now a view. Guard against any of it coming back half-wired: a
-    flag that is accepted, a table that is created and never filled, or an
-    extra that pulls in a deep-learning stack for no output.
-    """
+    @pytest.mark.parametrize("fmt", ["duckdb", "json", "both"])
+    def test_a_removed_format_exits_2_and_points_at_the_warehouse_command(self, tmp_path, fmt):
+        f = _session(tmp_path / "proj")
+        for argv in ([str(f), "--format", fmt, "-o", str(tmp_path / "o")],
+                     ["--source", str(tmp_path), "--format", fmt, "-o", str(tmp_path / "o2")]):
+            result = CliRunner().invoke(cli, argv)
+            assert result.exit_code == 2, result.output
+            assert "ccutils warehouse build" in result.output and "removed with the v1 warehouse" in result.output
+        assert not (tmp_path / "o").exists() and not (tmp_path / "o2").exists(), "a removed format must not write"
+
+    def test_an_unknown_format_is_still_an_error(self, tmp_path):
+        f = _session(tmp_path / "proj")
+        result = CliRunner().invoke(cli, [str(f), "--format", "docx", "-o", str(tmp_path / "o")])
+        assert result.exit_code == 2 and "html, markdown" in result.output
+
+    def test_the_render_formats_still_work(self, tmp_path):
+        f = _session(tmp_path / "proj")
+        result = CliRunner().invoke(cli, [str(f), "--format", "markdown", "-o", str(tmp_path / "md")])
+        assert result.exit_code == 0, result.output
+        assert list((tmp_path / "md").rglob("*.md"))
+
+
+class TestRemovedEmbed:
+    """`--embed` and the ColBERT pipeline behind it are gone, and so is the
+    warehouse it wrote into. Guard against the flag coming back half-wired:
+    accepted, and doing nothing."""
 
     def test_the_flag_is_not_an_option(self, tmp_path):
         f = _session(tmp_path / "proj")
         for argv in (
-            [str(f), "--format", "duckdb", "--embed", "-o", str(tmp_path / "o")],
-            ["--source", str(tmp_path), "--format", "duckdb", "--embed", "-o", str(tmp_path / "o2")],
+            [str(f), "--embed", "-o", str(tmp_path / "o")],
+            ["--source", str(tmp_path), "--embed", "-o", str(tmp_path / "o2")],
         ):
             result = CliRunner().invoke(cli, argv)
             assert result.exit_code == 2, result.output
             assert "No such option" in result.output and "--embed" in result.output
         assert not (tmp_path / "o").exists(), "a rejected flag must not write"
-
-
-    def test_a_warehouse_has_no_embeddings_table(self, tmp_path):
-        from ccutils import create_star_schema
-        from ccutils.schemas.star.schema import TABLE_COVERAGE
-
-        conn = create_star_schema(tmp_path / "w.duckdb")
-        tables = {r[0] for r in conn.execute(
-            "SELECT table_name FROM information_schema.tables").fetchall()}
-        conn.close()
-        assert "fact_session_embeddings" not in tables
-        assert "fact_session_embeddings" not in TABLE_COVERAGE
-        assert not any(by == "flag:--embed" for _, _, by, _ in TABLE_COVERAGE.values())
 
 
 class TestModeDispatch:
@@ -174,100 +191,16 @@ class TestOpenCommand:
         combined = (result.output + str(result.exception or "")).lower()
         assert "warehouse" in combined
 
+    def test_open_points_at_the_command_that_builds_one(self, tmp_path):
+        result = CliRunner().invoke(cli, ["open", "-o", str(tmp_path / "nothing-here")])
+        assert "ccutils warehouse build" in (result.output + str(result.exception or ""))
+
     def test_open_does_not_build_anything(self, tmp_path):
         """It launches a UI; the README's no-SQL-UI boundary holds."""
         target = tmp_path / "nothing-here"
         CliRunner().invoke(cli, ["open", "-o", str(target)])
 
         assert not target.exists()
-
-
-class TestOutputIsADirectory:
-    """`-o` names a directory everywhere.
-
-    It used to be a path stem for duckdb: `-o DIR/e` wrote `DIR/e.duckdb`
-    and dropped `parquet_lake/` in DIR -- two things beside the path the
-    user named rather than inside it.
-    """
-
-    def test_duckdb_lands_inside_the_named_directory(self, tmp_path):
-        f = _session(tmp_path / "proj")
-        out = tmp_path / "warehouse"
-        result = CliRunner().invoke(
-            cli, [str(f), "--format", "duckdb", "-o", str(out)]
-        )
-
-        assert result.exit_code == 0, result.output
-        assert (out / "archive.duckdb").exists()
-        assert not (tmp_path / "warehouse.duckdb").exists()
-
-    def test_parquet_lake_lands_inside_too(self, tmp_path):
-        f = _session(tmp_path / "proj")
-        out = tmp_path / "warehouse"
-        CliRunner().invoke(cli, [str(f), "--format", "duckdb", "-o", str(out)])
-
-        assert (out / "parquet_lake").is_dir()
-        assert not (tmp_path / "parquet_lake").exists()
-
-
-class TestDuckdbPathEscapeHatch:
-    """`-o foo.duckdb` is honoured, but must not put the lake in the cwd."""
-
-    def test_a_bare_duckdb_name_does_not_drop_the_lake_in_cwd(
-        self, tmp_path, monkeypatch
-    ):
-        f = _session(tmp_path / "proj")
-        workdir = tmp_path / "cwd"
-        workdir.mkdir()
-        monkeypatch.chdir(workdir)
-
-        result = CliRunner().invoke(
-            cli, [str(f), "--format", "duckdb", "-o", "archive.duckdb"]
-        )
-
-        assert result.exit_code == 0, result.output
-        assert (workdir / "archive.duckdb").exists()
-        # The lake belongs beside the database, which here IS the cwd -- the
-        # point is that it is resolved deliberately rather than landing there
-        # because Path(".") happened to be the parent.
-        assert (workdir / "parquet_lake").is_dir()
-
-
-class TestOneWarehouseShape:
-    """Every path that builds a warehouse builds the same one.
-
-    Global post-loop sources ran only on the batch path, so a single-session
-    build had `fact_messages.prompt_id` populated pointing at an empty
-    `dim_prompt`. An external audit read that as an ETL defect; it was an
-    entry-point defect.
-    """
-
-    def test_single_session_runs_the_global_sources(self, tmp_path):
-        import duckdb
-
-        f = _session(tmp_path / "proj")
-        out = tmp_path / "warehouse"
-        result = CliRunner().invoke(
-            cli, [str(f), "--format", "duckdb", "-o", str(out)]
-        )
-        assert result.exit_code == 0, result.output
-
-        conn = duckdb.connect(str(out / "archive.duckdb"), read_only=True)
-        try:
-            runs = conn.execute(
-                "SELECT DISTINCT run_kind FROM etl.runs "
-                "WHERE run_kind IS NOT NULL"
-            ).fetchall()
-        finally:
-            conn.close()
-        kinds = {r[0] for r in runs}
-        # The marker used to be the reconciliation run, which this path was
-        # the only one to execute. That run is gone (delegations are a view),
-        # so the evidence is the global sources themselves.
-        assert "global_source" in kinds, (
-            f"the global sources did not run; run_kinds={kinds}"
-        )
-        assert "reconciliation" not in kinds
 
 
 class TestModeOnlyFlagsFailLoudly:
@@ -292,7 +225,7 @@ class TestModeOnlyFlagsFailLoudly:
 
     def test_batch_flags_rejected_without_source(self, tmp_path):
         f = _session(tmp_path / "proj")
-        for flag in (["-j", "4"], ["--batch-size", "5"], ["--no-search-index"]):
+        for flag in (["--no-search-index"], ["--quiet"]):
             result = CliRunner().invoke(
                 cli, [str(f), *flag, "-o", str(tmp_path / "o")]
             )

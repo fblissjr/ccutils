@@ -31,7 +31,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 
-from ccutils.etl.utils import fetch_scalar
+from ccutils.warehouse.sql import fetch_scalar
 from ccutils.warehouse import ddl
 
 _IDENT = re.compile(r"^[a-zA-Z_]\w{0,127}$")

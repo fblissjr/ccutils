@@ -484,7 +484,7 @@ def shape_lake(lake_root: Path | str, *, include_thinking: bool = True, force: b
 # ---------------------------------------------------------------------------
 #
 # Each view exists because it encodes something a query over the tables would
-# get wrong (docs/ETL_ARCHITECTURE.md rule 3): which of several archived rows
+# get wrong (docs/WAREHOUSE.md, "Rules for adding to it", rule 3): which of several archived rows
 # is a step, where a cleared step's content can still be read and that it was
 # read from there, which index holds a conversation's row, what a pruned
 # conversation is. None carries an ORDER BY.

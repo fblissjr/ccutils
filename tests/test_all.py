@@ -340,14 +340,14 @@ class TestSubagentProjectAttribution:
         assert nested_agent in [s["path"] for s in result[0]["sessions"]]
 
 
-class TestProjectRuleEquivalence:
-    """find_all_sessions' Python walk-up and the warehouse's project_dir_sql
-    are two implementations of ONE project-boundary rule. Drifted copies of
-    this rule already shipped one mis-attribution bug; this test makes any
-    future drift fail loud instead of silently splitting the taxonomy."""
+class TestProjectBoundaryRule:
+    """Which project directory a transcript belongs to, against expected
+    values. The rule had two implementations until the v1 warehouse went,
+    and they once agreed with each other while both were wrong about the
+    workflow layout: agreement is not correctness, so this is an oracle."""
 
     # rel path -> the project directory it must attribute to, relative to
-    # tmp_path ("" = tmp_path itself, ".." = its parent).
+    # tmp_path (".." = its parent).
     EXPECTED = {
         "projA/sess1.jsonl": "projA",
         "projA/parent-uuid-1/subagents/agent-x1.jsonl": "projA",
@@ -355,59 +355,26 @@ class TestProjectRuleEquivalence:
         "projC/archive/old-session.jsonl": "projC/archive",
         "subagents/coincidental.jsonl": "..",
         # Workflow-tool agents nest a grouping directory below subagents.
-        # Both mirrors of the rule stripped only "/<seg>/subagents", so
-        # these attributed to a project named after the workflow id -- the
-        # exact mis-attribution the rule exists to prevent, and invisible
-        # to the equivalence check below because both copies were wrong
-        # the same way. Hence this expected-value oracle.
         "projD/parent-uuid-4/subagents/workflows/wf_c4e3/agent-x4.jsonl": "projD",
     }
-    LAYOUTS = list(EXPECTED)
 
-    def test_project_dir_is_the_expected_directory(self, tmp_path):
-        """An oracle independent of both implementations."""
-        import duckdb
+    def test_project_folder_is_the_expected_directory(self, tmp_path):
+        from ccutils.parsers.discovery import project_folder_for
 
-        from ccutils.etl.utils import project_dir_sql
-
-        conn = duckdb.connect()
         for rel, expected in self.EXPECTED.items():
-            got = conn.execute(
-                f"SELECT {project_dir_sql('?')}", [str(tmp_path / rel)]
-            ).fetchone()[0]
-            assert got == str((tmp_path / expected).resolve()), rel
-        conn.close()
+            assert project_folder_for(tmp_path / rel) == (tmp_path / expected).resolve(), rel
 
-    def test_python_walkup_matches_project_dir_sql(self, tmp_path):
-        import duckdb
-
-        from ccutils.etl.utils import project_dir_sql
-
-        for rel in self.LAYOUTS:
+    def test_discovery_files_each_transcript_under_it(self, tmp_path):
+        for rel in self.EXPECTED:
             f = tmp_path / rel
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text(
                 '{"type": "user", "timestamp": "2025-01-01T10:00:00.000Z", "message": {"role": "user", "content": "x"}}\n'
             )
-
-        conn = duckdb.connect()
-        sql_dirs = {
-            rel: conn.execute(
-                f"SELECT {project_dir_sql('?')}", [str(tmp_path / rel)]
-            ).fetchone()[0]
-            for rel in self.LAYOUTS
-        }
-        conn.close()
-
-        result = find_all_sessions(
-            tmp_path, include_agents=True, include_unsummarized=True
-        )
-        py_dirs = {
-            str(s["path"]): str(p["path"]) for p in result for s in p["sessions"]
-        }
-        for rel in self.LAYOUTS:
-            abs_path = str(tmp_path / rel)
-            assert py_dirs[abs_path] == sql_dirs[rel], rel
+        result = find_all_sessions(tmp_path, include_agents=True, include_unsummarized=True)
+        found = {str(s["path"]): str(p["path"]) for p in result for s in p["sessions"]}
+        for rel, expected in self.EXPECTED.items():
+            assert found[str(tmp_path / rel)] == str((tmp_path / expected).resolve()), rel
 
 
 class TestIncludeUnsummarized:
@@ -669,112 +636,6 @@ class TestAllCommand:
         assert "project-a" not in result.output
         # Should not create any files
         assert not (output_dir / "index.html").exists()
-
-
-class TestDuckDBStarSchema:
-    """Tests for the batch DuckDB/JSON export via CLI. v0.15 star is the
-    only schema -- `--format duckdb` and `--format json` both write it."""
-
-    def test_all_duckdb_creates_star_archive(self, mock_projects_dir, output_dir):
-        """--format duckdb produces a v0.15 star schema database."""
-        runner = CliRunner()
-        result = runner.invoke(
-            cli,
-            [
-                "--source",
-                str(mock_projects_dir),
-                "--output",
-                str(output_dir),
-                "--format",
-                "duckdb",
-            ],
-        )
-
-        assert result.exit_code == 0, result.output
-        assert (output_dir / "archive.duckdb").exists()
-        import duckdb
-
-        conn = duckdb.connect(str(output_dir / "archive.duckdb"))
-        tables = conn.execute("SHOW TABLES").fetchall()
-        table_names = [t[0] for t in tables]
-        assert "dim_tool" in table_names
-        assert "fact_messages" in table_names
-        assert "dim_session" in table_names
-        # Legacy 4-table simple schema sentinels MUST be absent.
-        assert "thinking" not in table_names
-        # The sessions were loaded, not just the tables created. This
-        # fixture once had no entry uuids, every session failed on
-        # fact_messages.message_id, and this test stayed green on an
-        # empty warehouse because it checked only table names.
-        loaded = {
-            r[0] for r in conn.execute(
-                "SELECT DISTINCT session_id FROM fact_messages"
-            ).fetchall()
-        }
-        assert {"abc123", "def456", "ghi789"} <= loaded
-        conn.close()
-
-    def test_all_json_creates_star_directory_structure(
-        self, mock_projects_dir, output_dir
-    ):
-        """--format json produces meta.json + dimensions/ + facts/."""
-        runner = CliRunner()
-        result = runner.invoke(
-            cli,
-            [
-                "--source",
-                str(mock_projects_dir),
-                "--output",
-                str(output_dir),
-                "--format",
-                "json",
-            ],
-        )
-
-        assert result.exit_code == 0, result.output
-        assert (output_dir / "meta.json").exists()
-        assert (output_dir / "dimensions").is_dir()
-        assert (output_dir / "facts").is_dir()
-        assert (output_dir / "dimensions" / "dim_tool.json").exists()
-        assert (output_dir / "facts" / "fact_messages.json").exists()
-
-    def test_jobs_option_accepted(self, mock_projects_dir, output_dir):
-        """Test that -j/--jobs option is accepted."""
-        runner = CliRunner()
-        result = runner.invoke(
-            cli,
-            [
-                "--source",
-                str(mock_projects_dir),
-                "--output",
-                str(output_dir),
-                "--format",
-                "duckdb",
-                "-j",
-                "2",
-            ],
-        )
-
-        assert result.exit_code == 0
-
-    def test_batch_size_option_accepted(self, mock_projects_dir, output_dir):
-        """Test that --batch-size option is accepted."""
-        runner = CliRunner()
-        result = runner.invoke(
-            cli,
-            [
-                "--source",
-                str(mock_projects_dir),
-                "--output",
-                str(output_dir),
-                "--format",
-                "duckdb",
-                "--batch-size",
-                "5",
-            ],
-        )
-
-        assert result.exit_code == 0
 
 
 class TestFileConversion:

@@ -2,8 +2,8 @@
 
 A key is the md5 of an entity name and every part of the entity's identity,
 joined by a unit separator. Loaders and facts compute keys inline from these
-helpers and never look one up in a dimension (docs/ETL_ARCHITECTURE.md rule
-2); `tests/test_warehouse_keys.py` holds the two forms equal.
+helpers and never look one up in a dimension (docs/WAREHOUSE.md, "Rules for adding
+to it", rule 2); `tests/test_warehouse_keys.py` holds the two forms equal.
 
 A missing part gives no key, in both forms: SQL `||` propagates NULL and the
 Python form returns None. A session that states no parent has a NULL

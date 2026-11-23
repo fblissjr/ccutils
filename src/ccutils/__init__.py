@@ -1,19 +1,5 @@
 """Convert Claude Code session JSON to a clean mobile-friendly HTML page with pagination."""
 
-# Star schema imports (from modular package)
-from .schemas.star import (
-    create_star_schema,
-    generate_dimension_key,
-    get_model_family,
-    get_time_of_day,
-    get_tool_category,
-    export_star_schema_to_json,
-    TOOL_CATEGORIES,
-)
-
-# v0.15 ETL orchestrator (replaces the legacy run_star_schema_etl)
-from .etl.orchestrator import run_v15_etl
-
 # Session parsing imports (from modular package)
 from .parsers import (
     extract_searchable_content,
@@ -43,7 +29,6 @@ from .parsers import (
 
 # Export format imports (from modular package)
 from .export import (
-    generate_duckdb_archive,
     # HTML generation
     CSS,
     JS,
