@@ -21,6 +21,7 @@ can be marked, so a build of one harness says nothing about another.
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -136,6 +137,20 @@ _UNIT_ROWS = pa.schema([
 ])
 
 
+@contextmanager
+def registered(conn, name: str, table: pa.Table):
+    """Expose an Arrow table to SQL as `name` for the length of the block.
+
+    Unregistering never raises: inside a transaction a failed statement has
+    aborted, it would, and it would hide the error that matters."""
+    conn.register(name, table)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(Exception):
+            conn.unregister(name)
+
+
 def unit_rows(units: list[Unit]) -> pa.Table:
     """Units as an Arrow table, for one set-based statement instead of a loop."""
     return pa.Table.from_pylist(
@@ -215,8 +230,7 @@ class Build:
     def mark_loaded(self, units: list[Unit], *, extractor_version: int, now: datetime) -> None:
         """Watermark a batch's units, inside the batch's transaction."""
         conn = self.conn
-        conn.register("_units_loaded", unit_rows(units))
-        try:
+        with registered(conn, "_units_loaded", unit_rows(units)):
             conn.execute(
                 "UPDATE etl.source_unit s SET store = u.store, locator = u.locator, size_bytes = u.size_bytes, "
                 "fingerprint = u.fingerprint, extractor_version = ?, include_thinking = ?, status = 'loaded', "
@@ -234,8 +248,6 @@ class Build:
                 "WHERE NOT EXISTS (SELECT 1 FROM etl.source_unit s WHERE s.unit_key = u.unit_key)",
                 [extractor_version, self.include_thinking, now, now, self.build_id],
             )
-        finally:
-            conn.unregister("_units_loaded")
 
     def mark_failed(self, unit: Unit, *, extractor_version: int, error: str) -> None:
         """Record that a unit could not be loaded. Its fingerprint is not

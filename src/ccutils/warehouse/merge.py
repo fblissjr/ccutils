@@ -26,6 +26,7 @@ every one comes from `ddl` or a loader, never from data.
 
 from __future__ import annotations
 
+import contextlib
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -134,4 +135,8 @@ def merge(conn, *, table: str, inbound_sql: str, columns: list[str], build_id: s
             )
         return counts
     finally:
-        conn.execute(f"DROP TABLE IF EXISTS {inbound}")
+        # After a failed statement the transaction is aborted and this DROP
+        # raises too; the rollback removes the table, and the first error is
+        # the one worth reporting.
+        with contextlib.suppress(Exception):
+            conn.execute(f"DROP TABLE IF EXISTS {inbound}")

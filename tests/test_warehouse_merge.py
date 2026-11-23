@@ -8,6 +8,7 @@ unit of the batch being loaded and that batch no longer produces it.
 
 from datetime import datetime
 
+import duckdb
 import pytest
 
 from ccutils.warehouse import ddl, merge
@@ -169,3 +170,19 @@ class TestOneRowPerNaturalKey:
         sql = _events_sql([("e1", "u1", "s1", "a")]).replace("SELECT event_key,", "SELECT CAST(NULL AS VARCHAR) AS event_key,")
         with pytest.raises(merge.DuplicateNaturalKey, match="NULL"):
             merge.merge(conn, table="fact_event", inbound_sql=sql, columns=_COLS, build_id="b1", now=NOW)
+
+
+class TestTheFirstErrorIsTheOneReported:
+    """Deleting this lets a failed merge inside a batch's transaction surface
+    as "transaction is aborted", raised by its own cleanup, with the real
+    cause gone."""
+
+    def test_a_failed_insert_inside_a_transaction_raises_itself(self, conn):
+        _stage_units(conn, "u1")
+        sql = _events_sql([("e1", "u1", "s1", "a")]).replace(
+            "'system' AS event_kind", "CAST(NULL AS VARCHAR) AS event_kind")
+        conn.execute("BEGIN")
+        with pytest.raises(duckdb.ConstraintException, match="event_kind"):
+            merge.merge(conn, table="fact_event", inbound_sql=sql, columns=_COLS, build_id="b1", now=NOW)
+        conn.execute("ROLLBACK")
+        assert _state(conn) == []

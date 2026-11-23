@@ -97,3 +97,15 @@ def date_key_sql(ts: str) -> str:
 def time_key_sql(ts: str) -> str:
     """HHMM of a UTC timestamp expression, the integer `dim_time` is keyed on."""
     return f"CAST(strftime({ts}, '%H%M') AS INTEGER)"
+
+
+def utc_timestamp_sql(text: str) -> str:
+    """A timestamp string as a naive UTC TIMESTAMP, the form every warehouse
+    time column holds.
+
+    A stated offset (`Z`, `+02:00`) is honoured; a string that states none is
+    taken as UTC. A plain cast to TIMESTAMP drops a stated offset and keeps
+    the wall time, and a cast through TIMESTAMPTZ reads an offset-less string
+    in the session's time zone, so the result would depend on the machine."""
+    stated = f"CASE WHEN regexp_matches({text}, '(Z|[+-][0-9]{{2}}:?[0-9]{{2}})$') THEN {text} END"
+    return f"COALESCE(make_timestamp(epoch_us(TRY_CAST({stated} AS TIMESTAMPTZ))), TRY_CAST({text} AS TIMESTAMP))"

@@ -206,9 +206,7 @@ def load_fact_tool_call(conn, build_id: str, now: datetime) -> MergeCounts:
                {keys.date_key_sql('e.event_ts')} AS date_key, {keys.time_key_sql('e.event_ts')} AS time_key,
                c.native_call_id, c.tool_name, c.args_json, e.event_ts AS called_at, c.result_at,
                c.has_result, c.is_error, c.result_text, c.result_text_source, c.result_payload_json,
-               c.error_text, c.result_native_event_id, c.status_native, e.is_inherited,
-               c.spawned_native_session_id,
-               {keys.session_key_sql('u.machine', 'u.harness', 'c.spawned_native_session_id')} AS spawned_session_key,
+               c.result_native_event_id, c.status_native, e.is_inherited,
                u.record_source, u.row_version
         FROM stg.tool_call c
         JOIN stg.unit u ON u.unit_key = c.unit_key
@@ -218,8 +216,7 @@ def load_fact_tool_call(conn, build_id: str, now: datetime) -> MergeCounts:
     return merge(conn, table="fact_tool_call", inbound_sql=sql, build_id=build_id, now=now, columns=[
         "session_key", "turn_key", "tool_key", "date_key", "time_key", "native_call_id", "tool_name",
         "args_json", "called_at", "result_at", "has_result", "is_error", "result_text", "result_text_source",
-        "result_payload_json", "error_text", "result_native_event_id", "status_native", "is_inherited",
-        "spawned_native_session_id", "spawned_session_key"])
+        "result_payload_json", "result_native_event_id", "status_native", "is_inherited"])
 
 
 def load_fact_usage(conn, build_id: str, now: datetime) -> MergeCounts:
@@ -242,6 +239,39 @@ def load_fact_usage(conn, build_id: str, now: datetime) -> MergeCounts:
         "session_key", "turn_key", "event_key", "model_key", "date_key", "time_key", "native_usage_id",
         "response_id", "usage_kind", "usage_ts", "input_tokens", "output_tokens", "cache_read_tokens",
         "cache_write_tokens", "thinking_tokens", "is_inherited"])
+
+
+def refresh_derived_dimensions(conn, build_id: str, now: datetime) -> dict[str, int]:
+    """Recompute what `dim_tool` and `dim_model` derive from a name, for every
+    row, and return the rows changed per table.
+
+    A loader sees only the tools and models of the batch in staging. When the
+    vocabulary or the parse changes, a tool no changed unit mentions would
+    keep its old category for ever, so the derivation is re-applied to the
+    whole dimension once per build. It reads nothing but the row's own name
+    and writes only rows whose derived values differ, so a build that changes
+    nothing writes nothing."""
+    tool_category = vocab.tool_category_sql("d.harness", "d.tool_name")
+    spawn = vocab.is_spawn_tool_sql("d.harness", "d.tool_name")
+    changed = {"dim_tool": fetch_scalar(
+        conn,
+        f"""
+        UPDATE dim_tool d SET tool_category = {tool_category}, is_spawn_tool = {spawn},
+            hash_diff = 'refreshed', last_updated_at = ?, etl_build_id = ?
+        WHERE d.tool_category IS DISTINCT FROM {tool_category} OR d.is_spawn_tool IS DISTINCT FROM {spawn}
+        """, [now, build_id])}
+    changed["dim_model"] = fetch_scalar(
+        conn,
+        f"""
+        UPDATE dim_model d SET model_name = n.model_name, model_enum = n.model_enum, provider = n.provider,
+            model_family = n.model_family, model_base = n.model_base,
+            hash_diff = 'refreshed', last_updated_at = ?, etl_build_id = ?
+        FROM (SELECT model_key, {_model_columns_sql('model_ref')} FROM dim_model) n
+        WHERE n.model_key = d.model_key
+          AND (d.model_name, d.model_enum, d.provider, d.model_family, d.model_base)
+              IS DISTINCT FROM (n.model_name, n.model_enum, n.provider, n.model_family, n.model_base)
+        """, [now, build_id])
+    return changed
 
 
 Loader = Callable[[object, str, datetime], MergeCounts]

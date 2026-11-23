@@ -27,6 +27,7 @@ class FakeAdapter:
     staged: list = field(default_factory=list)
     explode_on: set = field(default_factory=set)
     orphan_call_on: set = field(default_factory=set)
+    sql_error_on: set = field(default_factory=set)
     scanned_override: set | None = None
 
     def discover(self):
@@ -52,6 +53,12 @@ class FakeAdapter:
                     "thinking_text, has_thinking) VALUES (?, ?, ?, 0, 'assistant_message', ?, ?, ?)",
                     [unit.unit_key, event_id, ordinal, text, thinking if include_thinking else None,
                      thinking is not None])
+            if unit.unit_id in self.sql_error_on:
+                # A statement that fails inside the batch's transaction: the
+                # event's kind is NOT NULL.
+                conn.execute(
+                    "INSERT INTO stg.event (unit_key, native_event_id, ordinal, sub_ordinal, event_kind) "
+                    "VALUES (?, 'bad', 99, 0, NULL)", [unit.unit_key])
             if unit.unit_id in self.orphan_call_on:
                 conn.execute(
                     "INSERT INTO stg.tool_call (unit_key, native_event_id, tool_name, has_result) "
@@ -242,6 +249,16 @@ class TestAFailingUnitCostsOneUnit:
         assert (second.status, second.units_loaded) == ("success", 1)
         assert conn.execute("SELECT count(*) FROM fact_event").fetchone()[0] == 3
 
+    def test_a_failed_statement_is_reported_as_itself(self, conn):
+        """After a statement fails, the transaction is aborted and every
+        cleanup statement raises too. The recorded error has to be the first."""
+        adapter = _two_units()
+        adapter.sql_error_on = {"s1"}
+        result = build.run_build(conn, [adapter])
+        assert (result.units_loaded, result.units_failed) == (1, 1)
+        error = conn.execute("SELECT error_message FROM etl.source_unit WHERE unit_id = 's1'").fetchone()[0]
+        assert "event_kind" in error and "aborted" not in error
+
     def test_an_unresolved_required_reference_rolls_the_unit_back(self, conn):
         adapter = _two_units()
         adapter.orphan_call_on = {"s1"}
@@ -284,3 +301,24 @@ class TestTwoAdaptersOneWarehouse:
             "ORDER BY 1").fetchall() == [
             ("antigravity", "from agy", "antigravity_conversation_db"),
             ("claude_code", "from claude", "claude_code_jsonl")]
+
+
+class TestDerivedDimensionsAreRecomputed:
+    """Deleting this lets a tool keep the category an older vocabulary gave
+    it until a transcript that calls it happens to change."""
+
+    def test_a_stale_category_is_corrected_by_a_build_that_reads_nothing(self, conn):
+        adapter = _two_units()
+        adapter.orphan_call_on = set()
+        build.run_build(conn, [adapter])
+        conn.execute(
+            "INSERT INTO dim_tool (created_by_version, last_updated_by_version, etl_build_id, record_source, "
+            "hash_diff, tool_key, harness, tool_name, tool_category, is_spawn_tool) "
+            "VALUES ('old', 'old', 'b0', 'claude_code_jsonl', 'h', 'k1', 'claude_code', 'Read', 'other', TRUE)")
+        second = build.run_build(conn, [adapter])
+        assert second.units_loaded == 0
+        assert conn.execute("SELECT tool_category, is_spawn_tool, etl_build_id FROM dim_tool").fetchone() == (
+            "read", False, second.build_id)
+        assert _steps(conn, second.build_id) == [("merge", "dim_tool")]
+        third = build.run_build(conn, [adapter])
+        assert _steps(conn, third.build_id) == []

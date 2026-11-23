@@ -231,10 +231,8 @@ TABLES: dict[str, str] = {
             result_text VARCHAR,
             result_text_source VARCHAR,
             result_payload_json VARCHAR,
-            error_text VARCHAR,
             result_native_event_id VARCHAR,
-            status_native VARCHAR,
-            spawned_native_session_id VARCHAR
+            status_native VARCHAR
         )""",
     "stg.usage": """
         CREATE TABLE IF NOT EXISTS stg.usage (
@@ -406,7 +404,9 @@ TABLES: dict[str, str] = {
             source_present BOOLEAN,
             payload_json VARCHAR
         )""",
-    # Grain: one tool call with its result, keyed on the call's event.
+    # Grain: one tool call with its result, keyed on the call's event. Which
+    # session a call spawned is not here: the child states the call that
+    # started it (dim_session.spawn_call_native_id), and that edge is a view.
     # `is_inherited` repeats the event's, so counting a session's own calls
     # needs no join; both come from the same staging rows in one transaction.
     "fact_tool_call": f"""
@@ -429,12 +429,9 @@ TABLES: dict[str, str] = {
             result_text VARCHAR,
             result_text_source VARCHAR,
             result_payload_json VARCHAR,
-            error_text VARCHAR,
             result_native_event_id VARCHAR,
             status_native VARCHAR,
-            is_inherited BOOLEAN,
-            spawned_native_session_id VARCHAR,
-            spawned_session_key VARCHAR
+            is_inherited BOOLEAN
         )""",
     # Grain: one model response that states usage (Antigravity: one step
     # that does, a checkpoint included). `input_tokens` is uncached input in
@@ -518,8 +515,6 @@ RELATIONSHIPS: tuple[Relationship, ...] = (
     Relationship("fact_tool_call", "event_key", "fact_event", "event_key", True, _SAME_BATCH),
     Relationship("fact_tool_call", "session_key", "dim_session", "session_key", True, _SAME_BATCH),
     Relationship("fact_tool_call", "tool_key", "dim_tool", "tool_key", True, _SAME_BATCH),
-    Relationship("fact_tool_call", "spawned_session_key", "dim_session", "session_key", False,
-                 "the spawned agent's transcript is its own unit and may be absent"),
     Relationship("fact_usage", "session_key", "dim_session", "session_key", True, _SAME_BATCH),
     Relationship("fact_usage", "event_key", "fact_event", "event_key", True, _SAME_BATCH),
     Relationship("fact_usage", "model_key", "dim_model", "model_key", True, _SAME_BATCH),

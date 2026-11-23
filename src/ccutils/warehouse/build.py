@@ -23,7 +23,7 @@ from typing import Callable
 
 from ccutils.etl.utils import fetch_scalar
 from ccutils.warehouse import ddl, load
-from ccutils.warehouse.cdc import Build, Plan, Unit, batches, plan_units, unit_rows, utcnow
+from ccutils.warehouse.cdc import Build, Plan, Unit, batches, plan_units, registered, unit_rows, utcnow
 
 # Source bytes a batch may hold. Measured, not reasoned: staging reads a
 # batch's transcripts into memory, and reading every transcript of the
@@ -75,13 +75,10 @@ def _load_batch(conn, build: Build, adapter, units: list[Unit], *, include_think
     conn.execute("BEGIN")
     try:
         _clear_staging(conn)
-        conn.register("_batch_units", unit_rows(units))
-        try:
+        with registered(conn, "_batch_units", unit_rows(units)):
             conn.execute(
                 "INSERT INTO stg.unit SELECT unit_key, machine, harness, store, unit_kind, unit_id, ?, ? "
                 "FROM _batch_units", [adapter.record_source, version])
-        finally:
-            conn.unregister("_batch_units")
         with build.step("stage", kind="stage", harness=adapter.harness) as counts:
             adapter.stage(conn, units, include_thinking=include_thinking)
             counts.rows_read = fetch_scalar(conn, "SELECT count(*) FROM stg.event")
@@ -153,6 +150,11 @@ def run_build(conn, adapters: list, *, include_thinking: bool = True,
             if on_batch is not None:
                 on_batch(BatchEvent(batch_no, adapter.harness, len(batch), loaded + len(failures), len(todo), failed_here))
         build.batch_no = None
+        refreshed = load.refresh_derived_dimensions(conn, build.build_id, utcnow())
+        for table, rows in refreshed.items():
+            if rows:
+                with build.step(f"refresh:{table}", kind="merge", table=table) as counts:
+                    counts.rows_updated = rows
         build.mark_missing(plan.missing)
         status = build.complete(units_loaded=loaded, units_failed=len(failures))
     except BaseException as e:

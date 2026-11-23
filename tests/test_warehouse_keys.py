@@ -90,3 +90,23 @@ class TestDateAndTimeKeys:
             "FROM (SELECT CAST(NULL AS TIMESTAMP) AS t)"
         ).fetchone()
         assert row == (None, None)
+
+
+class TestUtcTimestamps:
+    """Deleting this lets a time with a stated offset be stored as its wall
+    time, or lets a build's times depend on the machine's time zone."""
+
+    @pytest.mark.parametrize("text, expected", [
+        ("2026-05-06T07:00:01.500Z", "2026-05-06 07:00:01.5"),
+        ("2026-05-06T09:00:01.500+02:00", "2026-05-06 07:00:01.5"),
+        ("2026-05-06T00:00:01-0700", "2026-05-06 07:00:01"),
+        ("2026-05-06T07:00:01", "2026-05-06 07:00:01"),
+        ("not a time", None),
+        (None, None),
+    ])
+    def test_offsets_are_honoured_and_none_means_utc(self, conn, text, expected):
+        conn.execute("SET TimeZone = 'Asia/Tokyo'")
+        got = conn.execute(
+            f"SELECT CAST({keys.utc_timestamp_sql('x')} AS VARCHAR) FROM (SELECT CAST(? AS VARCHAR) AS x)", [text]
+        ).fetchone()[0]
+        assert got == expected

@@ -2,7 +2,7 @@
 
 last updated: 2026-11-23
 
-> **Status: EXPERIMENTAL, the pipeline core is built; no harness adapter yet.** The owner started this on
+> **Status: EXPERIMENTAL, the pipeline core and the Claude Code adapter are built.** The owner started this on
 > 2026-11-23 ("implement our ETL for warehouse 2.0 that is agy+claude"), which
 > is the unified phase `docs/UNIFIED_ANALYSIS_PLAN.md` planned. This document
 > is that phase's schema proposal, the form of the build and the decisions
@@ -238,7 +238,7 @@ table. That is the gate from the v1 roadmap's incremental item, and
 | Slice | State |
 |---|---|
 | 1. Keys, DDL, relationships, merge, CDC control | built 2026-11-23 |
-| 2. Claude Code adapter: sessions, workspaces, events, tool calls, usage | next |
+| 2. Claude Code adapter: sessions, workspaces, events, tool calls, usage | built 2026-11-23 |
 | 3. Antigravity adapter over the decoded tree, every machine in the lake | next |
 | 4. `ccutils warehouse build`, the three views | next |
 | 5. Copies of another session's history as a view; delegation edge with outcome; background tasks | next |
