@@ -1,25 +1,34 @@
 # path-privacy: skip-file -- references universal Claude Code data paths (not personal)
-"""The Claude Code adapter: transcripts under a projects directory into staging.
+"""The Claude Code adapter: the lake's transcripts into staging, for every machine.
 
-Read in place for now. A unit is one transcript file, root or agent, and its
-id is the file's place below the projects directory without the extension:
+It reads the lake (`ccutils lake claude_code`), never Claude Code's own
+directory. Claude Code removes transcripts (docs/JSONL_CONTRACT.md claim 15),
+so only the archive can rebuild a warehouse, and only the lake carries
+another machine's sessions and what was observed about its directories.
+
+A unit is one transcript file, root or agent, and its id is the file's place
+below the projects directory without the extension:
 
     <project-dir>/<session-uuid>
     <project-dir>/<session-uuid>/subagents/[<group>/...]agent-<id>
 
 That is the whole identity. Neither part is unique alone: an agent id repeats
 under different parents, and a session uuid can sit in two project
-directories (docs/JSONL_CONTRACT.md claims 14 and 15). Every line of an
-agent's file carries the PARENT's `sessionId`, so no embedded id is ever used.
+directories (claims 14 and 15). Every line of an agent's file carries the
+PARENT's `sessionId`, so no embedded id is ever used.
 
-Lines are read in Python, so each keeps its physical line number, and parsed
-in DuckDB. A line number is the event's identity because an entry uuid
-repeats inside a file and across files. What the adapter reads from an entry
-is named in `_ENTRY_SQL`; every reading is a claim in docs/JSONL_CONTRACT.md.
+The lake holds each line as bytes with its physical line number, and that
+number is the event's identity, because an entry uuid repeats inside a file
+and across files. What the adapter reads from an entry is named in
+`_ENTRY_SQL`; every reading is a claim in docs/JSONL_CONTRACT.md.
 
 What becomes an event is structural, not a list of entry types: a line that
 states a timestamp. The lines that state none restate session state (title,
 mode, last prompt) and are counted on the session.
+
+Which repository a working directory was in is not stated by any transcript.
+The lake run looked and archived what it saw (`workspace.parquet`); it is
+read here beside the directory, and `stated_by` says so.
 """
 
 from __future__ import annotations
@@ -28,29 +37,42 @@ import json
 from pathlib import Path
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 
-from ccutils.etl.utils import SUBAGENT_PATH_RE
+from ccutils.parsers.claude_code import HARNESS as LAKE_HARNESS
+from ccutils.parsers.claude_code import UNIT_KIND as LAKE_UNIT_KIND
+from ccutils.parsers.claude_code import is_agent
+from ccutils.parsers.lake import MACHINE_PREFIX, read_manifest
 from ccutils.warehouse import keys, vocab
 from ccutils.warehouse.cdc import Unit, registered
 
 UNIT_KIND = "transcript"
 
-_LINES = pa.schema([("unit_key", pa.string()), ("line_no", pa.int64()), ("raw", pa.large_string())])
+_RAW = pa.schema([("unit_key", pa.string()), ("line_no", pa.int64()), ("raw", pa.large_binary())])
 _INFO = pa.schema([
     ("unit_key", pa.string()), ("unit_id", pa.string()), ("project_dir", pa.string()), ("stem", pa.string()),
     ("is_agent", pa.bool_()), ("root_native_id", pa.string()), ("parent_native_id", pa.string()),
-    ("line_count", pa.int64()), ("has_sidecar", pa.bool_()), ("agent_type", pa.string()),
+    ("source_present", pa.bool_()), ("has_sidecar", pa.bool_()), ("agent_type", pa.string()),
     ("agent_description", pa.string()), ("spawn_depth", pa.int32()), ("spawn_tool_use_id", pa.string()),
     ("sidecar_is_fork", pa.bool_()),
+])
+_OBSERVED = pa.schema([
+    ("unit_key", pa.string()), ("path", pa.string()), ("git_root_path", pa.string()), ("git_remote", pa.string()),
+    ("repo_slug", pa.string()), ("git_branch", pa.string()),
 ])
 
 # One pass over the batch's lines: what each entry states, read once.
 _ENTRY_SQL = """
 CREATE OR REPLACE TEMP TABLE _cc_e AS
-WITH parsed AS (
+WITH decoded AS (
+    -- A line that is not UTF-8 decodes to NULL and is counted as unparsed.
+    SELECT unit_key, line_no, try(decode(raw)) AS text FROM _cc_raw
+),
+parsed AS (
     SELECT unit_key, line_no,
-           CASE WHEN json_valid(raw) AND json_type(raw) = 'OBJECT' THEN CAST(raw AS JSON) END AS j
-    FROM _cc_line
+           CASE WHEN json_valid(text) AND json_type(text) = 'OBJECT' THEN CAST(text AS JSON) END AS j
+    FROM decoded
+    WHERE text IS NULL OR NOT regexp_full_match(text, '\\s*')   -- a blank line is not a line of the transcript
 )
 SELECT unit_key, line_no, j,
        json_extract_string(j, '$.type') AS type,
@@ -281,7 +303,7 @@ _STAGE_SESSION_SQL = """
 INSERT INTO stg.session (unit_key, session_native_id, native_uuid, session_kind, is_fork, parent_native_id,
                          root_native_id, depth, spawn_call_native_id, agent_type, agent_description, title, surface,
                          app_version, git_branch, primary_workspace_path, first_event_at, last_event_at, line_count,
-                         state_line_count, unparsed_line_count, source_present)
+                         state_line_count, unparsed_line_count, source_present, is_pruned)
 WITH stated AS (
     SELECT unit_key,
            COALESCE(arg_max(json_extract_string(j, '$.customTitle'), line_no) FILTER (WHERE type = 'custom-title'),
@@ -291,6 +313,7 @@ WITH stated AS (
            arg_min(git_branch, line_no) FILTER (WHERE git_branch IS NOT NULL) AS git_branch,
            arg_min(cwd, line_no) FILTER (WHERE cwd IS NOT NULL) AS first_cwd,
            min(ts) AS first_event_at, max(ts) AS last_event_at,
+           count(*) AS lines,
            count(*) FILTER (WHERE j IS NOT NULL AND ts IS NULL) AS state_lines,
            count(*) FILTER (WHERE j IS NULL) AS unparsed_lines,
            bool_or(forked_from_session IS NOT NULL) AS states_a_copy
@@ -305,17 +328,36 @@ SELECT i.unit_key, i.unit_id, i.stem,
        i.parent_native_id, i.root_native_id,
        CASE WHEN i.is_agent THEN i.spawn_depth ELSE 0 END,
        i.spawn_tool_use_id, i.agent_type, i.agent_description, s.title, s.surface, s.app_version, s.git_branch,
-       s.first_cwd, s.first_event_at, s.last_event_at, i.line_count,
-       COALESCE(s.state_lines, 0), COALESCE(s.unparsed_lines, 0), TRUE
+       s.first_cwd, s.first_event_at, s.last_event_at, COALESCE(s.lines, 0),
+       COALESCE(s.state_lines, 0), COALESCE(s.unparsed_lines, 0),
+       -- False when Claude Code has removed the file and the lake kept it.
+       i.source_present, NOT i.source_present
 FROM _cc_info i LEFT JOIN stated s ON s.unit_key = i.unit_key
 """
 
+# A directory is stated by the transcript (`cwd`); its repository is what the
+# lake run saw there. The branch is the transcript's own, stated per entry.
 _STAGE_WORKSPACE_SQL = """
-INSERT INTO stg.session_workspace (unit_key, ordinal, path, stated_by, git_branch, event_count, first_seen_at)
-SELECT unit_key, CAST(row_number() OVER (PARTITION BY unit_key ORDER BY min(line_no)) - 1 AS INTEGER), cwd, 'cwd',
-       arg_min(git_branch, line_no) FILTER (WHERE git_branch IS NOT NULL), count(*), min(ts)
-FROM _cc_e WHERE ts IS NOT NULL AND cwd IS NOT NULL
-GROUP BY unit_key, cwd
+INSERT INTO stg.session_workspace (unit_key, ordinal, path, stated_by, git_root_path, repo_slug, git_remote,
+                                   git_branch, event_count, first_seen_at)
+WITH stated AS (
+    SELECT unit_key, CAST(row_number() OVER (PARTITION BY unit_key ORDER BY min(line_no)) - 1 AS INTEGER) AS ordinal,
+           cwd, arg_min(git_branch, line_no) FILTER (WHERE git_branch IS NOT NULL) AS git_branch,
+           count(*) AS event_count, min(ts) AS first_seen_at
+    FROM _cc_e WHERE ts IS NOT NULL AND cwd IS NOT NULL
+    GROUP BY unit_key, cwd
+),
+observed AS (
+    SELECT unit_key, CASE WHEN path = '/' THEN '/' ELSE NULLIF(rtrim(path, '/'), '') END AS path,
+           any_value(git_root_path) AS git_root_path, any_value(repo_slug) AS repo_slug,
+           any_value(git_remote) AS git_remote, any_value(git_branch) AS observed_branch
+    FROM _cc_obs GROUP BY 1, 2
+)
+SELECT s.unit_key, s.ordinal, s.cwd,
+       CASE WHEN o.path IS NOT NULL THEN 'cwd_and_lake_observation' ELSE 'cwd' END,
+       CASE WHEN o.git_root_path = '/' THEN '/' ELSE NULLIF(rtrim(o.git_root_path, '/'), '') END,
+       o.repo_slug, o.git_remote, COALESCE(s.git_branch, o.observed_branch), s.event_count, s.first_seen_at
+FROM stated s LEFT JOIN observed o ON o.unit_key = s.unit_key AND o.path = s.cwd
 """
 
 _TEMP_TABLES = ("_cc_e", "_cc_block", "_cc_cut", "_cc_use", "_cc_result", "_cc_event")
@@ -324,77 +366,86 @@ _TEMP_TABLES = ("_cc_e", "_cc_block", "_cc_cut", "_cc_use", "_cc_result", "_cc_e
 class ClaudeCodeAdapter:
     harness = vocab.CLAUDE_CODE
     record_source = "claude_code_jsonl"
-    extractor_version = 1
+    extractor_version = 2
 
-    def __init__(self, projects_dir: Path | str, *, machine: str):
-        self.projects_dir = Path(projects_dir)
-        self.machine = machine
+    def __init__(self, lake_base: Path | str):
+        self.lake_base = Path(lake_base)
 
-    def _path(self, unit_id: str) -> Path:
-        return self.projects_dir / f"{unit_id}.jsonl"
+    def _harness_dir(self, machine: str) -> Path:
+        return self.lake_base / f"{MACHINE_PREFIX}{machine}" / LAKE_HARNESS
 
-    @staticmethod
-    def _sidecar(path: Path) -> Path:
-        return path.with_name(path.stem + ".meta.json")
+    def _machines(self) -> list[str]:
+        if not self.lake_base.is_dir():
+            return []
+        return sorted(
+            d.name[len(MACHINE_PREFIX):] for d in self.lake_base.glob(f"{MACHINE_PREFIX}*")
+            if (d / LAKE_HARNESS / "_manifest.parquet").exists()
+        )
+
+    def scanned(self) -> set[tuple[str, str]]:
+        return {(machine, self.harness) for machine in self._machines()}
 
     def discover(self) -> list[Unit]:
         units = []
-        if not self.projects_dir.is_dir():
-            return units
-        for path in sorted(self.projects_dir.rglob("*.jsonl")):
-            rel = path.relative_to(self.projects_dir).as_posix()
-            is_root = rel.count("/") == 1
-            is_agent = SUBAGENT_PATH_RE.search("/" + rel) is not None
-            if not (is_root or is_agent):
-                continue  # a workflow journal, or anything else that is not a transcript
-            try:
-                stat = path.stat()
-            except OSError:
-                continue  # removed while the tree was being walked
-            fingerprint = f"{stat.st_size}:{stat.st_mtime_ns}"
-            if is_agent:
-                # An agent's sidecar states its depth and parent and can be
-                # written after the transcript, so it is part of the unit.
-                try:
-                    side = self._sidecar(path).stat()
-                    fingerprint += f"|{side.st_size}:{side.st_mtime_ns}"
-                except OSError:
-                    fingerprint += "|-"
-            units.append(Unit(machine=self.machine, harness=self.harness, unit_kind=UNIT_KIND,
-                              unit_id=rel[: -len(".jsonl")], locator=rel, size_bytes=stat.st_size,
-                              fingerprint=fingerprint))
+        for machine in self._machines():
+            harness_dir = self._harness_dir(machine)
+            for row in read_manifest(harness_dir):
+                directory = harness_dir / row["out_relpath"]
+                if row["unit_kind"] != LAKE_UNIT_KIND or not (directory / "lines.parquet").exists():
+                    continue  # never mirrored: the lake's own manifest holds the error
+                # What the lake last wrote for the unit, and whether its
+                # source is still there, are what decide its rows. The
+                # manifest's status is not part of it: a unit goes from
+                # `written` to `unchanged` on the next run with nothing new.
+                fingerprint = "|".join(str(v) for v in (
+                    row["fingerprint"], row["last_ingested_at"], row["lake_format_version"],
+                    row["status"] == "source_missing"))
+                units.append(Unit(machine=machine, harness=self.harness, unit_kind=UNIT_KIND, unit_id=row["unit_id"],
+                                  store=row["store"], locator=row["out_relpath"], fingerprint=fingerprint))
         return units
 
-    def scanned(self) -> set[tuple[str, str]]:
-        return {(self.machine, self.harness)}
+    def size_bytes(self, unit: Unit) -> int:
+        """What a unit's lines take in memory: their uncompressed size, read
+        from the Parquet footer. The file's own size says little, since
+        transcript text compresses many times over, and a batch is bounded by
+        what it has to hold. Asked only for units a build will load."""
+        path = self._harness_dir(unit.machine) / (unit.locator or "") / "lines.parquet"
+        metadata = pq.ParquetFile(path).metadata
+        return sum(metadata.row_group(i).total_byte_size for i in range(metadata.num_row_groups))
 
-    def _read(self, units: list[Unit]) -> tuple[pa.Table, pa.Table]:
-        lines: list[dict] = []
+    def _read(self, units: list[Unit]) -> tuple[pa.Table, pa.Table, pa.Table]:
+        lines: list[pa.Table] = []
+        observed: list[pa.Table] = []
         info: list[dict] = []
+        missing = {
+            (machine, row["unit_id"]) for machine in {u.machine for u in units}
+            for row in read_manifest(self._harness_dir(machine)) if row["status"] == "source_missing"
+        }
         for unit in units:
-            path = self._path(unit.unit_id)
+            directory = self._harness_dir(unit.machine) / (unit.locator or "")
+            table = pq.read_table(directory / "lines.parquet", columns=["line_no", "raw"])
+            lines.append(table.append_column("unit_key", pa.array([unit.unit_key] * table.num_rows, pa.string()))
+                         .select(["unit_key", "line_no", "raw"]).cast(_RAW))
+            if (directory / "workspace.parquet").exists():
+                seen = pq.read_table(directory / "workspace.parquet",
+                                     columns=["path", "git_root_path", "git_remote", "repo_slug", "git_branch"])
+                observed.append(seen.append_column("unit_key", pa.array([unit.unit_key] * seen.num_rows, pa.string()))
+                                .select(_OBSERVED.names).cast(_OBSERVED))
             parts = unit.unit_id.split("/")
             project_dir, root_uuid, stem = parts[0], parts[1], parts[-1]
-            is_agent = len(parts) > 2
-            count = 0
-            with path.open("rb") as f:
-                for line_no, raw in enumerate(f, 1):
-                    text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-                    if not text.strip():
-                        continue
-                    count += 1
-                    lines.append({"unit_key": unit.unit_key, "line_no": line_no, "raw": text})
+            agent = is_agent(unit.unit_id)
             row = {
                 "unit_key": unit.unit_key, "unit_id": unit.unit_id, "project_dir": project_dir, "stem": stem,
-                "is_agent": is_agent, "line_count": count, "has_sidecar": False,
-                "root_native_id": f"{project_dir}/{root_uuid}",
-                "parent_native_id": f"{project_dir}/{root_uuid}" if is_agent else None,
+                "is_agent": agent, "source_present": (unit.machine, unit.unit_id) not in missing,
+                "has_sidecar": False, "root_native_id": f"{project_dir}/{root_uuid}",
+                "parent_native_id": f"{project_dir}/{root_uuid}" if agent else None,
                 "agent_type": None, "agent_description": None, "spawn_depth": None, "spawn_tool_use_id": None,
                 "sidecar_is_fork": None,
             }
-            sidecar = self._sidecar(path)
-            if is_agent and sidecar.exists():
-                stated = json.loads(sidecar.read_text(encoding="utf-8", errors="replace"))
+            sidecars = (pq.read_table(directory / "sidecar.parquet", columns=["content"]).to_pylist()
+                        if (directory / "sidecar.parquet").exists() else [])
+            if agent and sidecars:
+                stated = json.loads(sidecars[0]["content"].decode("utf-8", errors="replace"))
                 if not isinstance(stated, dict):
                     raise ValueError(f"sidecar of {unit.unit_id} is not a JSON object")
                 depth = stated.get("spawnDepth")
@@ -410,11 +461,14 @@ class ClaudeCodeAdapter:
                     # Nested agents are flat siblings in one directory.
                     row["parent_native_id"] = "/".join([*parts[:-1], f"agent-{parent_agent}"])
             info.append(row)
-        return pa.Table.from_pylist(lines, schema=_LINES), pa.Table.from_pylist(info, schema=_INFO)
+        return (pa.concat_tables(lines) if lines else _RAW.empty_table(),
+                pa.Table.from_pylist(info, schema=_INFO),
+                pa.concat_tables(observed) if observed else _OBSERVED.empty_table())
 
     def stage(self, conn, units: list[Unit], *, include_thinking: bool) -> None:
-        lines, info = self._read(units)
-        with registered(conn, "_cc_line", lines), registered(conn, "_cc_info", info):
+        raw, info, observed = self._read(units)
+        with registered(conn, "_cc_raw", raw), registered(conn, "_cc_info", info), \
+                registered(conn, "_cc_obs", observed):
             conn.execute(_ENTRY_SQL)
             conn.execute(_BLOCK_SQL)
             conn.execute(_CUT_SQL)

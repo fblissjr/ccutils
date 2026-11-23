@@ -15,6 +15,11 @@ _RECORD_SOURCES: frozenset[str] = frozenset({
     "claude_ai_export",    # Claude.ai account export
     "derived_post_etl",    # DAG-invariant facts derived from other facts
     "claude_code_memory",  # Claude Code auto-memory markdown directories
+    # Claude Code lake (parsers/claude_code). A transcript's lines, an
+    # agent's sidecar, and what the lake run observed about a working
+    # directory's repository, which no Claude Code file states.
+    "claude_code_sidecar",
+    "claude_code_git_observation",
     # Antigravity raw lake (docs/ANTIGRAVITY_CONTRACT.md). One label per
     # kind of source file, so a lake row says which Tier 0 file it mirrors.
     "antigravity_conversation_db",    # conversations/<id>.db table rows

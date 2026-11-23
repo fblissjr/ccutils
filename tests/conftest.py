@@ -29,11 +29,15 @@ def no_real_claude_home_in_global_sources(monkeypatch, isolated_claude_home):
     The corpus canaries are untouched: they read transcripts directly and
     never through this function.
     """
+    from ccutils import paths
     from ccutils.etl import global_sources
 
     monkeypatch.setattr(
         global_sources, "default_claude_home", lambda: isolated_claude_home
     )
+    # The same fallback for everything that is not v1: the Claude Code lake
+    # source and the warehouse command read it from `ccutils.paths`.
+    monkeypatch.setattr(paths, "default_claude_home", lambda: isolated_claude_home)
 
 
 @pytest.fixture(autouse=True)

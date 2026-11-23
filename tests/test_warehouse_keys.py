@@ -110,3 +110,24 @@ class TestUtcTimestamps:
             f"SELECT CAST({keys.utc_timestamp_sql('x')} AS VARCHAR) FROM (SELECT CAST(? AS VARCHAR) AS x)", [text]
         ).fetchone()[0]
         assert got == expected
+
+
+class TestRemotesCarryNoCredential:
+    """Deleting this lets the two harnesses strip a remote differently: a
+    token one of them keeps would reach the warehouse."""
+
+    @pytest.mark.parametrize("remote", [
+        "https://dev:s3cret@git.example.com/team/proj.git",
+        "https://ghp_tokenonly@git.example.com/team/proj",
+        "ssh://git@git.example.com:2222/team/proj.git",
+        "git@git.example.com:team/proj.git",
+        "https://git.example.com/team/proj",
+        "  https://dev:pw@git.example.com/a/b  ",
+        "/srv/git/proj.git",
+    ])
+    def test_sql_equals_python_and_nothing_before_the_at_survives(self, conn, remote):
+        from ccutils.parsers.claude_code.git_observe import sanitize_remote
+
+        got = conn.execute(f"SELECT {keys.sanitize_remote_sql('?')}", [remote]).fetchone()[0]
+        assert got == sanitize_remote(remote)
+        assert "s3cret" not in got and "ghp_tokenonly" not in got and "pw@" not in got

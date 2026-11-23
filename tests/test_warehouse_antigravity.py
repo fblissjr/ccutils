@@ -274,7 +274,8 @@ class TestWorkspaces:
     def test_no_credential_survives_anywhere(self, conn, lake):
         _build(conn, lake)
         assert conn.execute(
-            "SELECT count(*) FROM bridge_session_workspace WHERE git_remote LIKE '%s3cret%'").fetchone()[0] == 0
+            "SELECT count(*) FROM bridge_session_workspace WHERE git_remote LIKE '%s3cret%' OR git_remote LIKE '%dev%'"
+        ).fetchone()[0] == 0
 
     def test_a_conversation_whose_blob_states_none_falls_back_to_its_index_row(self, conn, lake):
         _build(conn, lake)
@@ -307,6 +308,71 @@ class TestIncrementalOverTheLake:
             (2, None, None, False, "DONE", first.build_id),
             (3, "One file.", "archive", True, "CLEARED", second.build_id),
         ]
+
+
+class TestARevertedBranch:
+    """A revert truncates a conversation and the new branch re-uses the
+    indices (docs/ANTIGRAVITY_CONTRACT.md claim 14). Deleting this lets a
+    revert merge the two branches' steps under one index, or fail the build."""
+
+    def _revert(self, home):
+        """Drop steps 2 and 3 and write a different branch under the same indices."""
+        db = sqlite3.connect(home / h.AGY_STORE / "conversations" / f"{h.AGY_ROOT}.db")
+        db.execute("DELETE FROM steps WHERE idx >= 2")
+        db.commit()
+        db.close()
+        t = a.BASE_TS + 600
+        h.agy_insert(home / h.AGY_STORE / "conversations" / f"{h.AGY_ROOT}.db", [
+            a.cli_step_row(2, a.USER_INPUT, t, owner=h.AGY_ROOT, source=4, text="no, count them instead",
+                           execution_id="exec-3"),
+            a.cli_step_row(3, a.PLANNER_RESPONSE, t + 1, owner=h.AGY_ROOT, text="There is one.",
+                           usage={2: 140, 3: 6}, generation=1, model_enum=1417, execution_id="exec-3"),
+        ])
+
+    def test_the_new_branch_replaces_the_old_one_and_the_old_rows_say_so(self, conn, home, lake):
+        first = _build(conn, lake)
+        self._revert(home)
+        h.mirror_and_decode(home, lake, MACHINE)
+        second = _build(conn, lake)
+        assert (second.status, second.units_failed, second.batches_retried) == ("success", 0, 0)
+        t = a.BASE_TS
+        rows = conn.execute(
+            "SELECT native_event_id, event_kind, text, is_deleted, etl_build_id FROM fact_event "
+            "WHERE session_key = ? ORDER BY ordinal, event_ts", [_key(h.AGY_ROOT)]).fetchall()
+        assert rows == [
+            (f"S0@{t}", "user_message", "list the files", False, first.build_id),
+            (f"S1@{t + 1}", "assistant_message", "Listing.", False, first.build_id),
+            # The abandoned branch: its rows stay, marked as no longer produced.
+            (f"S2@{t + 2}", "tool_call", None, True, second.build_id),
+            (f"S2@{t + 600}", "user_message", "no, count them instead", False, second.build_id),
+            (f"S3@{t + 3}", "assistant_message", "One file.", True, second.build_id),
+            (f"S3@{t + 601}", "assistant_message", "There is one.", False, second.build_id),
+        ]
+
+    def test_calls_usage_and_turns_follow_the_live_branch(self, conn, home, lake):
+        _build(conn, lake)
+        self._revert(home)
+        h.mirror_and_decode(home, lake, MACHINE)
+        _build(conn, lake)
+        key = _key(h.AGY_ROOT)
+        assert conn.execute(
+            "SELECT count(*) FILTER (WHERE NOT is_deleted), count(*) FILTER (WHERE is_deleted) FROM fact_tool_call "
+            "WHERE session_key = ?", [key]).fetchone() == (0, 1)
+        assert conn.execute(
+            "SELECT output_tokens, is_deleted FROM fact_usage WHERE session_key = ? ORDER BY usage_ts",
+            [key]).fetchall() == [(20, False), (4, True), (6, False)]
+        assert conn.execute(
+            "SELECT turn_id, event_count FROM semantic_turn WHERE session_key = ? ORDER BY 1", [key]).fetchall() == [
+            ("exec-1", 2), ("exec-3", 2)]
+        assert conn.execute("SELECT count(*) FROM etl.relationship_violations WHERE is_required").fetchone()[0] == 0
+
+    def test_a_warehouse_built_after_the_revert_holds_only_the_live_branch(self, conn, home, lake):
+        self._revert(home)
+        h.mirror_and_decode(home, lake, MACHINE)
+        _build(conn, lake)
+        assert _events(conn, h.AGY_ROOT, "ordinal, text") == [
+            (0, "list the files"), (1, "Listing."), (2, "no, count them instead"), (3, "There is one.")]
+        assert conn.execute("SELECT count(*) FROM fact_event WHERE is_deleted").fetchone()[0] == 0
 
 
 class TestTwoMachines:

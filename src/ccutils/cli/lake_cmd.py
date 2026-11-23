@@ -29,7 +29,8 @@ from ..parsers.lake import (
 )
 from .utils import default_lake_root
 
-LAKE_HARNESSES = ("antigravity",)
+LAKE_HARNESSES = ("antigravity", "claude_code")
+ALL_HARNESSES = "all"
 
 _EXPERIMENTAL = (
     "EXPERIMENTAL: the lake layout may change before it is declared stable "
@@ -105,7 +106,12 @@ class Reporter:
             self._drawn = False
 
 
-def _source(harness: str, stores: tuple[str, ...]):
+def _source(harness: str, stores: tuple[str, ...], *, repo_read: bool = True):
+    if harness == "claude_code":
+        from ..parsers.claude_code import ClaudeCodeSource, git_observe
+        if stores:
+            raise click.UsageError("--store applies to antigravity; Claude Code has one store.")
+        return ClaudeCodeSource(observe=git_observe.observe if repo_read else None)
     if harness == "antigravity":
         from ..parsers.antigravity import AntigravitySource
         from ..parsers.antigravity.stores import KNOWN_STORES
@@ -118,7 +124,7 @@ def _source(harness: str, stores: tuple[str, ...]):
 
 
 @click.command("lake")
-@click.argument("harness", type=click.Choice(LAKE_HARNESSES))
+@click.argument("harness", type=click.Choice((*LAKE_HARNESSES, ALL_HARNESSES)))
 @click.option(
     "-o", "--output", type=click.Path(file_okay=False, path_type=Path), default=None,
     help="Lake base (default: ~/.ccutils/lake). It holds a directory per machine, "  # path-privacy: ignore
@@ -131,7 +137,8 @@ def _source(harness: str, stores: tuple[str, ...]):
 )
 @click.option(
     "--source", "source_root", type=click.Path(exists=True, file_okay=False, path_type=Path), default=None,
-    help="The harness's data root (antigravity: ~/.gemini).",  # path-privacy: ignore
+    help="The harness's data root (antigravity: ~/.gemini, claude_code: ~/.claude). "  # path-privacy: ignore
+         "Not with `all`: each harness has its own.",
 )
 @click.option(
     "--store", "stores", multiple=True,
@@ -148,26 +155,57 @@ def _source(harness: str, stores: tuple[str, ...]):
     help="With --decode: write no thinking text into anything derived. The lake keeps it.",
 )
 @click.option(
+    "--no-repo-read", "no_repo_read", is_flag=True,
+    help="claude_code: do not look at the working directories a transcript states. By default the run "
+         "reads two files of each one's repository (.git/config and .git/HEAD, nothing executed, no "
+         "symlink followed, credentials dropped) and archives which repository it was.",
+)
+@click.option(
     "-v", "--verbose", is_flag=True,
     help="Print a line on stderr for every unit as it is written, marked or decoded. "
          "Without it, a terminal shows one progress line that is redrawn in place.",
 )
-def lake_cmd(harness, output, machine, source_root, stores, force, decode, no_thinking, verbose):
-    """EXPERIMENTAL: mirror another harness's transcript store into Parquet.
+def lake_cmd(harness, output, machine, source_root, stores, force, decode, no_thinking, no_repo_read, verbose):
+    """EXPERIMENTAL: mirror a harness's transcript store into the Parquet lake.
 
-    A byte-faithful Tier 1 archive: every source table and file, nothing
-    decoded or interpreted, no warehouse. Units whose source is unchanged are
-    skipped; conversations deleted from the app are kept and marked. Reads
-    are an allowlist: credential files beside the data are never opened.
-    The lake is private data (transcripts can contain secrets agents
-    printed); it is never written under the current directory.
+    HARNESS is `claude_code`, `antigravity`, or `all` for both.
+
+    A byte-faithful archive: every transcript line, source table and file,
+    nothing interpreted, no warehouse. It is incremental: a unit whose
+    source is unchanged is skipped. What the harness deletes is kept and
+    marked. Antigravity's reads are an allowlist: credential files beside
+    the data are never opened. The lake is private data (transcripts can
+    contain secrets agents printed); it is never written under the current
+    directory. `ccutils warehouse build` reads it.
     """
+    harnesses = LAKE_HARNESSES if harness == ALL_HARNESSES else (harness,)
     if no_thinking and not decode:
         raise click.UsageError(
             "--no-thinking applies to --decode. The lake is a byte-faithful archive and keeps "
             "thinking text; there is nothing for the flag to do without --decode.")
+    if decode and "antigravity" not in harnesses:
+        raise click.UsageError("--decode applies to antigravity: a Claude Code transcript is already readable.")
+    if no_repo_read and "claude_code" not in harnesses:
+        raise click.UsageError("--no-repo-read applies to claude_code.")
+    if harness == ALL_HARNESSES and (source_root is not None or stores):
+        raise click.UsageError("--source and --store name one harness's data; run that harness by name.")
     lake_base = output if output is not None else default_lake_root()
-    source = _source(harness, stores)
+    failed = False
+    for one in harnesses:
+        failed |= mirror(one, lake_base, machine=machine, source_root=source_root, stores=stores, force=force,
+                         decode=decode and one == "antigravity", no_thinking=no_thinking,
+                         repo_read=not no_repo_read, verbose=verbose)
+    if failed:
+        sys.exit(1)
+
+
+def mirror(harness: str, lake_base: Path, *, machine: str | None = None, source_root: Path | None = None,
+           stores: tuple[str, ...] = (), force: bool = False, decode: bool = False, no_thinking: bool = False,
+           repo_read: bool = True, verbose: bool = False) -> bool:
+    """Run the lake for one harness and print what it did. True when a unit
+    failed or another run holds the lock. `ccutils warehouse build --archive`
+    calls this too, so there is one way a lake gets written."""
+    source = _source(harness, stores, repo_read=repo_read)
     try:
         machine = this_machine(lake_base, machine)
     except ValueError as e:
@@ -183,7 +221,7 @@ def lake_cmd(harness, output, machine, source_root, stores, force, decode, no_th
     except LakeLockedError as e:
         reporter.clear()
         click.echo(f"{e}; wait for it to finish.", err=True)
-        sys.exit(1)
+        return True
     finally:
         reporter.clear()
 
@@ -235,8 +273,7 @@ def lake_cmd(harness, output, machine, source_root, stores, force, decode, no_th
             click.echo(f"  - {o.store}/{o.unit_kind}/{o.unit_id}: {o.error}", err=True)
     decode_errors = (_decode(lake_base, lake_root, include_thinking=not no_thinking, reporter=reporter)
                      if decode else [])
-    if errors or decode_errors:
-        sys.exit(1)
+    return bool(errors or decode_errors)
 
 
 def _decode(lake_base: Path, lake_root: Path, *, include_thinking: bool, reporter: Reporter) -> list[str]:

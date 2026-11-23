@@ -45,3 +45,7 @@ class Adapter(Protocol):
     def stage(self, conn, units: list[Unit], *, include_thinking: bool) -> None:
         """Fill `stg.*` for `units`, inside the caller's transaction."""
         ...
+
+    # Optional: `size_bytes(unit) -> int`, what the unit takes in memory when
+    # staged. Asked only for units a build will load; without it the size
+    # `discover` gave is used to bound a batch. Optional too: `close()`.

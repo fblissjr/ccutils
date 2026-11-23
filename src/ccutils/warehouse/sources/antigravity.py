@@ -38,7 +38,7 @@ import pyarrow as pa
 
 from ccutils.parsers.antigravity import shaped
 from ccutils.parsers.lake import MACHINE_PREFIX
-from ccutils.warehouse import vocab
+from ccutils.warehouse import keys, vocab
 from ccutils.warehouse.cdc import Unit, registered
 
 UNIT_KIND = "conversation"
@@ -53,8 +53,8 @@ _BATCH = pa.schema([("unit_key", pa.string()), ("machine", pa.string()), ("store
 
 # A workspace or git-root URI as a normalised absolute path.
 _URI_PATH = "NULLIF(rtrim(url_decode(regexp_replace({uri}, '^file://', '')), '/'), '')"
-# A remote as stated, minus a password it may carry.
-_REMOTE = "regexp_replace({remote}, '://([^/@:]+):[^/@]+@', '://')"
+# A remote as stated, minus whatever user or password it carries.
+_REMOTE = keys.sanitize_remote_sql("{remote}")
 
 _EVENT_KIND = f"""CASE
     WHEN s.is_tool_call THEN 'tool_call'

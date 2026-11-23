@@ -16,7 +16,6 @@ import pytest
 import helpers_warehouse as h
 from ccutils.warehouse import build, ddl, views
 from ccutils.warehouse.sources.antigravity import AntigravityAdapter
-from ccutils.warehouse.sources.claude_code import ClaudeCodeAdapter
 
 MACHINE = "box-a"
 S3 = "33333333-3333-4333-8333-333333333333"
@@ -66,7 +65,7 @@ class TestOneProjectAcrossHarnesses:
     is the wrong project, and nothing says so."""
 
     def test_a_claude_session_takes_its_project_from_what_antigravity_states(self, conn, projects, lake):
-        build.run_build(conn, [ClaudeCodeAdapter(projects, machine=MACHINE), AntigravityAdapter(lake)])
+        build.run_build(conn, [h.claude_adapter(projects, MACHINE), AntigravityAdapter(lake)])
         assert _sessions(conn, "harness = 'claude_code'") == [
             ("claude_code", h.S1, "proj", "git_remote", h.CWD),
             ("claude_code", h.S2, "proj", "git_remote", h.CWD),
@@ -78,7 +77,7 @@ class TestOneProjectAcrossHarnesses:
             ("antigravity", h.AGY_CHILD, "proj", "git_remote", h.CWD)]
 
     def test_the_project_is_one_row_with_both_harnesses(self, conn, projects, lake):
-        build.run_build(conn, [ClaudeCodeAdapter(projects, machine=MACHINE), AntigravityAdapter(lake)])
+        build.run_build(conn, [h.claude_adapter(projects, MACHINE), AntigravityAdapter(lake)])
         assert conn.execute(
             "SELECT project_name, harnesses, machines, session_count, root_session_count FROM semantic_project "
             "ORDER BY 1").fetchall() == [
@@ -89,19 +88,19 @@ class TestOneProjectAcrossHarnesses:
     def test_load_order_does_not_change_the_answer(self, conn, projects, lake):
         """The reason it is a view: Claude Code is loaded first here, before
         anything states the repository."""
-        build.run_build(conn, [ClaudeCodeAdapter(projects, machine=MACHINE)])
+        build.run_build(conn, [h.claude_adapter(projects, MACHINE)])
         assert _sessions(conn, "native_uuid = ?".replace("?", f"'{h.S1}'")) == [
             ("claude_code", h.S1, "pkg", "directory_name", None)]
         build.run_build(conn, [AntigravityAdapter(lake)])
         assert _sessions(conn, f"native_uuid = '{h.S1}'") == [("claude_code", h.S1, "proj", "git_remote", h.CWD)]
 
     def test_without_a_statement_a_worktree_is_named_for_its_repository(self, conn, projects):
-        build.run_build(conn, [ClaudeCodeAdapter(projects, machine=MACHINE)])
+        build.run_build(conn, [h.claude_adapter(projects, MACHINE)])
         assert _sessions(conn, f"native_uuid = '{h.S2}'") == [("claude_code", h.S2, "proj", "worktree", h.CWD)]
 
     def test_another_machines_statements_say_nothing_about_this_ones_paths(self, conn, projects, lake):
         shutil.move(lake / f"machine={MACHINE}", lake / "machine=box-b")
-        build.run_build(conn, [ClaudeCodeAdapter(projects, machine=MACHINE), AntigravityAdapter(lake)])
+        build.run_build(conn, [h.claude_adapter(projects, MACHINE), AntigravityAdapter(lake)])
         assert _sessions(conn, f"native_uuid = '{h.S1}'") == [("claude_code", h.S1, "pkg", "directory_name", None)]
         assert conn.execute(
             "SELECT machines, harnesses FROM semantic_project WHERE project_name = 'proj'").fetchall() == [
@@ -115,13 +114,13 @@ class TestOneProjectAcrossHarnesses:
                          ("file://" + h.CWD, "file://" + h.CWD, "team/Proj", None, "main"),
                          ("file://" + inner, "file://" + inner, "upstream/Lib", None, "main"))
         lake = h.mirror_and_decode(home, tmp_path / "lake3", MACHINE)
-        root = tmp_path / "projects3"
+        root = tmp_path / "home3" / "projects"
         h.write_transcript(root, h.root_relpath(h.S1), [h.prompt("u1", 1, "deep", cwd=inner + "/src")])
         h.write_transcript(root, h.root_relpath(h.S2), [h.prompt("u1", 1, "outer", session_id=h.S2,
                                                                  cwd=h.CWD + "/vendor")])
         h.write_transcript(root, h.root_relpath(S3), [h.prompt("u1", 1, "sibling", session_id=S3,
                                                                cwd=h.CWD + "-other")])
-        build.run_build(conn, [ClaudeCodeAdapter(root, machine=MACHINE), AntigravityAdapter(lake)])
+        build.run_build(conn, [h.claude_adapter(root, MACHINE), AntigravityAdapter(lake)])
         assert _sessions(conn, "harness = 'claude_code'") == [
             ("claude_code", h.S1, "lib", "git_remote", inner),
             ("claude_code", h.S2, "proj", "git_remote", h.CWD),
@@ -134,7 +133,7 @@ class TestOneProjectAcrossHarnesses:
         h.agy_workspaces(home / h.AGY_STORE / "conversations" / f"{h.AGY_ROOT}.db",
                          ("file://" + h.CWD, "file://" + h.CWD, None, None, "main"))
         lake = h.mirror_and_decode(home, tmp_path / "lake2", MACHINE)
-        build.run_build(conn, [ClaudeCodeAdapter(projects, machine=MACHINE), AntigravityAdapter(lake)])
+        build.run_build(conn, [h.claude_adapter(projects, MACHINE), AntigravityAdapter(lake)])
         assert _sessions(conn, f"native_uuid = '{h.S1}'") == [("claude_code", h.S1, "proj", "git_root", h.CWD)]
 
 
@@ -156,10 +155,10 @@ class TestTurns:
         ]
 
     def test_a_claude_turn(self, conn, tmp_path):
-        root = tmp_path / "projects"
+        root = tmp_path / "home" / "projects"
         h.write_transcript(root, h.root_relpath(), [
             *h.simple_session(), h.prompt("u9", 30, "and one more thing", prompt_id="p1")])
-        build.run_build(conn, [ClaudeCodeAdapter(root, machine=MACHINE)])
+        build.run_build(conn, [h.claude_adapter(root, MACHINE)])
         assert conn.execute(
             "SELECT turn_id, first_event_kind, first_user_text, user_message_count, tool_call_count, event_count "
             "FROM semantic_turn").fetchall() == [("p1", "user_message", "fix the parser", 2, 1, 7)]

@@ -109,3 +109,12 @@ def utc_timestamp_sql(text: str) -> str:
     in the session's time zone, so the result would depend on the machine."""
     stated = f"CASE WHEN regexp_matches({text}, '(Z|[+-][0-9]{{2}}:?[0-9]{{2}})$') THEN {text} END"
     return f"COALESCE(make_timestamp(epoch_us(TRY_CAST({stated} AS TIMESTAMPTZ))), TRY_CAST({text} AS TIMESTAMP))"
+
+
+def sanitize_remote_sql(remote: str) -> str:
+    """A git remote with no user and no password, the SQL form of
+    `parsers.claude_code.git_observe.sanitize_remote` (a test holds the two
+    equal). Everything before the `@` of a `scheme://` URL goes: a token can
+    sit there alone, with no password after it. `git@host:path` is kept, since
+    that form cannot carry a secret."""
+    return f"regexp_replace(trim({remote}), '^([A-Za-z][A-Za-z0-9+.-]*)://[^/@]*@', '\\1://')"

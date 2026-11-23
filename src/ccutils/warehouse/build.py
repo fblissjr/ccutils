@@ -17,7 +17,7 @@ transaction, so raw staged text (thinking included) never outlives a batch.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
@@ -124,6 +124,12 @@ def run_build(conn, adapters: list, *, include_thinking: bool = True,
         retried = 0
         failures: list[tuple[Unit, str]] = []
         todo = sorted(plan.to_load, key=lambda u: (u.harness, u.machine, u.unit_id))
+        # An adapter that can say what a unit takes in memory is asked, for
+        # the units that will be loaded and no others.
+        todo = [
+            replace(u, size_bytes=by_harness[u.harness].size_bytes(u)) if hasattr(by_harness[u.harness], "size_bytes") else u
+            for u in todo
+        ]
         for batch_no, batch in enumerate(batches(todo, max_bytes=max_batch_bytes, max_units=max_batch_units), 1):
             build.batch_no = batch_no
             adapter = by_harness[batch[0].harness]

@@ -1,18 +1,19 @@
 # path-privacy: skip-file -- generic placeholder paths only
-"""The Claude Code adapter of warehouse 2.0, through a real build.
+"""The Claude Code adapter of warehouse 2.0, through a real lake and a real build.
 
-Fixtures use the measured transcript shape (tests/helpers_warehouse.py). Each
-class holds one thing the adapter settles, named in docs/WAREHOUSE_V2.md, and
-says what breaks if it is deleted.
+Fixtures use the measured transcript shape (tests/helpers_warehouse.py), and
+every build here mirrors them into a lake first: the adapter reads the
+archive, never the projects directory. Each class holds one thing the adapter
+settles, named in docs/WAREHOUSE_V2.md, and says what breaks if it is deleted.
 """
 
 import json
 
 import pytest
 
+import helpers_warehouse as h
+from ccutils.parsers.claude_code import git_observe
 from ccutils.warehouse import build, ddl, keys
-from ccutils.warehouse.sources.claude_code import ClaudeCodeAdapter
-from tests import helpers_warehouse as h
 
 MACHINE = "box-a"
 
@@ -31,8 +32,9 @@ def conn():
     c.close()
 
 
-def _build(conn, projects, **options):
-    return build.run_build(conn, [ClaudeCodeAdapter(projects, machine=MACHINE)], **options)
+def _build(conn, projects, *, observe=None, **options):
+    """Mirror the projects directory into its lake, then build from the lake."""
+    return build.run_build(conn, [h.claude_adapter(projects, MACHINE, observe=observe)], **options)
 
 
 def _session_key(relpath: str, machine: str = MACHINE) -> str:
@@ -57,7 +59,7 @@ class TestDiscovery:
         (projects / h.PROJECT / h.S1 / "subagents" / "workflows" / "wf-1" / "journal.jsonl").write_text("{}\n")
         (projects / h.PROJECT / h.S1 / "tool-results").mkdir()
         (projects / h.PROJECT / h.S1 / "tool-results" / "toolu_1.txt").write_text("big output")
-        units = ClaudeCodeAdapter(projects, machine=MACHINE).discover()
+        units = h.claude_adapter(projects, MACHINE).discover()
         assert sorted(u.unit_id for u in units) == sorted([
             h.root_relpath(), h.agent_relpath("a1"), h.agent_relpath("w1", below="workflows/wf-1/")])
         assert {(u.machine, u.harness, u.unit_kind) for u in units} == {(MACHINE, "claude_code", "transcript")}
@@ -65,10 +67,10 @@ class TestDiscovery:
     def test_a_sidecar_change_is_a_change_of_its_agent(self, projects):
         path = h.write_transcript(projects, h.agent_relpath("a1"), [h.prompt("u1", 1, "task", agent_id="a1")],
                                   sidecar={"agentType": "Explore"})
-        adapter = ClaudeCodeAdapter(projects, machine=MACHINE)
-        before = adapter.discover()[0].fingerprint
+        before = h.claude_adapter(projects, MACHINE).discover()[0].fingerprint
+        assert h.claude_adapter(projects, MACHINE).discover()[0].fingerprint == before
         path.with_name("agent-a1.meta.json").write_text(json.dumps({"agentType": "Explore", "spawnDepth": 1}))
-        assert adapter.discover()[0].fingerprint != before
+        assert h.claude_adapter(projects, MACHINE).discover()[0].fingerprint != before
 
 
 class TestSessionIdentity:
@@ -96,10 +98,11 @@ class TestSessionIdentity:
         assert _events(conn, h.agent_relpath("a1")) == [("L1.0", "user_message", "task")]
 
     def test_the_machine_is_part_of_the_identity(self, conn, projects):
+        """Two machines' lakes in one base hold the same transcript path."""
         h.write_transcript(projects, h.root_relpath(), h.simple_session())
-        build.run_build(conn, [ClaudeCodeAdapter(projects, machine="box-a")])
-        second = build.run_build(conn, [ClaudeCodeAdapter(projects, machine="box-b")])
-        assert second.units_missing == 0
+        build.run_build(conn, [h.claude_adapter(projects, "box-a")])
+        second = build.run_build(conn, [h.claude_adapter(projects, "box-b")])
+        assert (second.units_new, second.units_unchanged, second.units_missing) == (1, 1, 0)
         assert conn.execute(
             "SELECT machine, count(*) FROM dim_session WHERE source_present GROUP BY 1 ORDER BY 1"
         ).fetchall() == [("box-a", 1), ("box-b", 1)]
@@ -449,6 +452,62 @@ class TestWorkspaces:
         ]
         assert conn.execute(
             "SELECT w.path FROM dim_session s JOIN dim_workspace w USING (workspace_key)").fetchone()[0] == h.CWD
+
+
+class TestTheArchiveIsTheSource:
+    """Deleting this lets the warehouse forget a session because Claude Code
+    removed its transcript, which is why the lake is read and not the
+    projects directory (docs/JSONL_CONTRACT.md claim 15)."""
+
+    def test_a_transcript_removed_at_the_source_keeps_its_session_and_events(self, conn, projects):
+        path = h.write_transcript(projects, h.root_relpath(), h.simple_session())
+        h.write_transcript(projects, h.agent_relpath("a1"), [h.prompt("u9", 1, "task", agent_id="a1")])
+        _build(conn, projects)
+        path.unlink()
+        second = _build(conn, projects)
+        assert (second.units_changed, second.units_missing, second.rows_soft_deleted) == (1, 0, 0)
+        assert conn.execute(
+            "SELECT session_kind, source_present, is_pruned, "
+            "(SELECT count(*) FROM fact_event e WHERE e.session_key = s.session_key AND NOT e.is_deleted) "
+            "FROM dim_session s ORDER BY 1").fetchall() == [("root", False, True, 6), ("subagent", True, False, 1)]
+        # The agent's parent still resolves: the archive kept it.
+        assert conn.execute("SELECT count(*) FROM etl.relationship_violations").fetchone()[0] == 0
+
+    def test_a_line_that_is_not_utf8_is_counted_and_the_rest_is_read(self, conn, projects):
+        path = h.write_transcript(projects, h.root_relpath(), h.simple_session())
+        with path.open("ab") as f:
+            f.write(b'{"type": "user", "broken": "\xff\xfe"}\n')
+        _build(conn, projects)
+        assert conn.execute("SELECT line_count, unparsed_line_count FROM dim_session").fetchone() == (10, 1)
+        assert len(_events(conn, h.root_relpath())) == 6
+
+
+class TestRepositoryObservation:
+    """Deleting this lets what the lake saw of a directory's repository stop
+    at the lake: a Claude Code session would be named for its directory even
+    where the repository was read."""
+
+    def test_an_observed_repository_names_the_project_without_antigravity(self, conn, projects):
+        seen = git_observe.Observation(h.CWD, "https://git.example.com/team/Proj.git", "team/Proj", "observed-branch")
+        h.write_transcript(projects, h.root_relpath(), [h.prompt("u1", 1, "go", cwd=h.CWD + "/src/pkg/")])
+        _build(conn, projects, observe=lambda directory: seen)
+        assert conn.execute(
+            "SELECT w.path, b.stated_by, b.git_root_path, b.repo_slug, b.git_remote, b.git_branch "
+            "FROM bridge_session_workspace b JOIN dim_workspace w USING (workspace_key)").fetchall() == [
+            (h.CWD + "/src/pkg", "cwd_and_lake_observation", h.CWD, "team/Proj",
+             "https://git.example.com/team/Proj.git", "main")]
+        assert conn.execute(
+            "SELECT project_name, project_source, project_root_path FROM semantic_session").fetchall() == [
+            ("proj", "git_remote", h.CWD)]
+
+    def test_no_observation_is_a_directory_and_nothing_more(self, conn, projects):
+        h.write_transcript(projects, h.root_relpath(), [h.prompt("u1", 1, "go", cwd=h.CWD + "/src/pkg")])
+        _build(conn, projects, observe=lambda directory: None)
+        assert conn.execute(
+            "SELECT stated_by, git_root_path, repo_slug FROM bridge_session_workspace").fetchall() == [
+            ("cwd", None, None)]
+        assert conn.execute("SELECT project_name, project_source FROM semantic_session").fetchall() == [
+            ("pkg", "directory_name")]
 
 
 class TestIncrementalOnRealFiles:

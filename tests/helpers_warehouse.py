@@ -247,3 +247,29 @@ def mirror_and_decode(home: Path, lake_base: Path, machine: str = "box-a", *, in
     assert not result.has_errors, result.counts()
     shaped.shape_lake(machine_root, include_thinking=include_thinking)
     return lake_base
+
+
+# ---------------------------------------------------------------------------
+# Claude Code through its lake: the warehouse reads the archive, never the
+# projects directory, so every warehouse test mirrors first.
+# ---------------------------------------------------------------------------
+
+
+def mirror_claude(home: Path, lake_base: Path, machine: str = "box-a", *, observe=None) -> Path:
+    """Run the Claude Code lake for `machine`; returns the lake base. `observe`
+    is the repository reader; None (the default here) looks at no directory,
+    so no test reads the developer's own repositories."""
+    from ccutils.parsers.claude_code import ClaudeCodeSource
+    from ccutils.parsers.lake import write_lake
+
+    result = write_lake(ClaudeCodeSource(observe=observe), lake_root=lake_base / f"machine={machine}", root=home)
+    assert not result.has_errors, result.counts()
+    return lake_base
+
+
+def claude_adapter(projects: Path, machine: str = "box-a", *, observe=None):
+    """Mirror `<home>/projects` into a lake beside it and return the adapter over that lake."""
+    from ccutils.warehouse.sources.claude_code import ClaudeCodeAdapter
+
+    assert projects.name == "projects", "the lake source reads <home>/projects"
+    return ClaudeCodeAdapter(mirror_claude(projects.parent, projects.parent / "claude-lake", machine, observe=observe))
