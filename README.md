@@ -49,6 +49,8 @@ One command converts; two do the things that are not converting.
 | `ccutils open` | Open a built warehouse in the DuckDB SQL UI |
 | `ccutils audit` | Check a built warehouse for the defect classes that have shipped; exits nonzero on any error (`--strict`: on warnings too) |
 | `ccutils guide` | Regenerate the reader's guide (`README.md`) beside a warehouse; every duckdb build writes it |
+| `ccutils lake` | Mirror another harness's native store into the Parquet lake (experimental) |
+| `ccutils warehouse build` | Build warehouse 2.0: Claude Code and Antigravity in one star schema, incrementally (experimental) |
 
 A conversion that skips a session (it is reported, and the others still
 load) writes everything it can and then exits 1, so a script can tell a
@@ -314,6 +316,45 @@ WantedBy=timers.target
 then `systemctl --user enable --now ccutils-lake-antigravity.timer`. On
 macOS a `launchd` agent with `StartCalendarInterval` does the same job.
 
+### warehouse build (experimental)
+
+**EXPERIMENTAL.** A second warehouse, beside the one `ccutils --source
+--format duckdb` builds and separate from it: Claude Code and Antigravity in
+one star schema, for every machine in the lake. The schema and the command
+may change and are not covered by semver. Design: [docs/WAREHOUSE_V2.md](docs/WAREHOUSE_V2.md).
+
+```bash
+ccutils lake antigravity --decode    # the Antigravity side is read from the lake
+ccutils warehouse build              # writes warehouse.duckdb under ~/.ccutils/warehouse
+ccutils warehouse build              # again: reads only what changed, and says how much
+```
+
+Claude Code is read in place from its projects directory. Antigravity is
+read from the lake base, every `machine=<name>` directory in it whose decoded
+tree is current; a machine that is not decoded is named and skipped.
+
+| Option | Effect |
+|---|---|
+| `-o DIR` | Where `warehouse.duckdb` goes. Never put it in a working tree: it spans every project |
+| `--lake DIR` | The lake base to read Antigravity from |
+| `--claude-home DIR` | Claude Code's home directory |
+| `--machine NAME` | The name this machine's Claude Code sessions are filed under (default: the lake base's recorded name) |
+| `--harness NAME` | Build one harness; the other's rows are left as they are |
+| `--no-thinking` | Store no thinking text, and re-read what was loaded with it so stored text is removed |
+| `--batch-mb N` | Source megabytes read into memory per batch |
+
+A build is incremental without being asked. It keeps one watermark per
+source unit (a transcript file, a conversation on a machine) and reads a unit
+again only when its source, the reader's own version or the thinking setting
+changed. Inside a unit only rows whose content changed are rewritten, and
+every row says which build last changed it. Queries to start from are in
+[docs/WAREHOUSE_V2.md](docs/WAREHOUSE_V2.md), "Reading it"; this file's SQL
+is for the v1 warehouse.
+
+Exits 1 when a unit could not be loaded; the rest is loaded, the failure is
+in `etl.source_unit`, and the next build tries it again. A file written by
+another version of the schema is refused: delete it and build again.
+
 ## Export Formats
 
 Four formats: `html`, `markdown`, `duckdb`, `json` (plus `both` = html+duckdb on `all`). `html` and `markdown` are render-only transcripts; `duckdb` and `json` both write the v0.15 star schema. Coverage differs on purpose: the warehouse formats ingest **every** session on disk (including ones with no summary line), while html/markdown skip warmup/no-summary sessions for a curated browsing archive.
@@ -523,6 +564,7 @@ tar czf - ./archive | age -r <recipient-key> > archive.tar.gz.age && rm -rf ./ar
 
 - [Star Schema Reference](docs/STAR_SCHEMA.md) -- table definitions, populator notes, example queries.
 - [Harness Architecture](docs/HARNESS_ARCHITECTURE.md) -- ingesting transcript sources other than Claude Code: principles, tiers, phases.
+- [Warehouse 2.0](docs/WAREHOUSE_V2.md) -- the experimental two-harness star schema: what was measured, keys, tables, the CDC pipeline, open decisions.
 - [Antigravity Contract](docs/ANTIGRAVITY_CONTRACT.md) -- where Antigravity stores everything and the measured claims the lake relies on.
 
 ## Development

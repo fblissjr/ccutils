@@ -1,6 +1,6 @@
 # Roadmap and open items
 
-Last updated: 2026-11-20
+Last updated: 2026-11-23
 
 This is the one git-tracked status board. It consolidates what used to live
 only in gitignored `internal/` notes: the release sequence, the next
@@ -141,13 +141,31 @@ not added to either side alone.
 
 ## Next session
 
-**First: the unified analysis** (`docs/UNIFIED_ANALYSIS_PLAN.md`), when the
-owner starts it. It is planned and not begun. It decides what happens to
-the rest of this section, so nothing below that only makes sense if the
-current schema survives should be started before it; sorting the list into
-those two piles is one of its first steps. Meanwhile the archive keeps
-running by hand on both machines, and decoding more of what Antigravity
-states into the derived tables is fine.
+**Warehouse 2.0 is where the work is** (`docs/WAREHOUSE_V2.md`). The owner
+started it on 2026-11-23 ("implement our ETL for warehouse 2.0 that is
+agy+claude", with no foreign keys), which is the unified phase
+`docs/UNIFIED_ANALYSIS_PLAN.md` planned. Built that day, on the branch
+`feat/warehouse-v2` and not merged: the measurement of both harnesses on one
+machine, the schema, the unit-grain and row-grain CDC pipeline, an adapter
+for each harness, four views and `ccutils warehouse build`. Next, in order:
+
+1. **The owner's four decisions** in `docs/WAREHOUSE_V2.md`: whether v2
+   replaces v1, whether Claude Code is archived into the machine lake,
+   whether a build may read a live repository to name a Claude Code project,
+   and what to do with reverted Antigravity branches. Each has a default the
+   code follows.
+2. **The second machine.** Nothing here has met its data. Decode its lake at
+   the current format, bring its directory into one base, build, and run
+   `internal/unified_analysis_2026-11-23/check_warehouse.py`. Its Claude Code
+   sessions cannot reach the warehouse until decision 2 is taken.
+3. **Slice 5**: which rows are copies of another session's history, the
+   delegation edge with its outcome, and background tasks, each as a view.
+4. **The acceptance test** the plan asks for: fixed questions about one
+   repository, answered from git history and the raw transcripts first.
+
+Nothing below that only makes sense if the v1 schema survives should be
+started before decision 1. The archive keeps running by hand on both
+machines.
 
 **From the 2026-11-13 test audit, before anything below.** Fixes and
 deletions landed (CHANGELOG, Unreleased); what is left:
@@ -684,6 +702,23 @@ they land.
 
 ### Fix at 1.0.0 or before
 
+- **`fact_token_usage` reads a response's first entry, and the first
+  understates output tokens.** Found 2026-11-23 (`docs/JSONL_CONTRACT.md`
+  claim 17): each entry of a response restates its usage, and the last one
+  is final. `etl/fact_token_usage.py` keeps the first by `sequence_num`.
+  Measured on one machine's corpus, the first entries' output tokens sum to
+  about four fifths of the last entries' (`CHANGELOG.md`, "Unified analysis,
+  first machine"). Every v1 output-token and cost figure is low by that
+  rule. Not fixed in v1: the fix is one `ORDER BY`, but it changes every
+  number a consumer has seen, so it is the owner's call whether v1 gets it
+  or is retired first. Warehouse 2.0 reads the last entry. Not verified
+  against a v1 build: the measurement is from the raw transcripts, ordered
+  by timestamp.
+- **v1 keys an agent on `agent-<id>` and a session on its uuid, and neither
+  is unique** (`docs/JSONL_CONTRACT.md` claims 14 and 15). Two agents that
+  share an id under different parents are one `dim_session` row there.
+  Warehouse 2.0 keys on the file's place. Not fixed in v1.
+
 - **Thinking text reaches `dim_session.last_assistant_message` by default.**
   Found 2026-10-09 while correcting `docs/JSONL_CONTRACT.md` claim 5.
   `extract_text_from_content_json` defaults to including thinking, so a
@@ -950,6 +985,12 @@ here and stays local.
 
 ### Antigravity lake: known gaps
 
+- **`antigravity_conversations` leaves out conversations the index does not
+  list.** Found 2026-11-23 (contract claim 24): the view is built from the
+  summaries index, so an archived conversation with no index row is absent
+  from it while its steps are in `antigravity_steps`. The warehouse 2.0
+  adapter discovers from the lake manifest as well. The view is not changed.
+
 Found on 2026-11-20, auditing a machine that holds only the CLI store
 (`agy` 1.5.13). Measurements and the scripts that produce them:
 `internal/antigravity_audit_2026-11-20/` (local-only). Ordered by what can
@@ -1117,6 +1158,17 @@ from the commit message.
 
 ## Decisions that should not be relitigated
 
+- **Warehouse 2.0 declares no foreign keys.** The owner, 2026-11-23: "No
+  FKs, please - enforce those in business rules in the ETL and SQL." No
+  table declares a primary key, a foreign key or a unique constraint.
+  References are declared as data and enforced by the build and by a view
+  generated from the same list (`docs/WAREHOUSE_V2.md`, "Relationships
+  without foreign keys").
+- **Warehouse 2.0 is built by an ETL with change capture, as tables.** The
+  owner, the same day, asked for a star schema and a CDC pipeline. That
+  settles the form of the unified layer, which
+  `docs/UNIFIED_ANALYSIS_PLAN.md` had left open between tables and views
+  over the lake.
 - **No harness is modelled alone, and the unified schema can be net new.**
   The owner, 2026-11-20: do not build the harnesses in isolation; a unified
   analysis of both comes first; the schema it produces does not have to

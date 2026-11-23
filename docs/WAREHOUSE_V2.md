@@ -2,13 +2,14 @@
 
 last updated: 2026-11-23
 
-> **Status: EXPERIMENTAL, the pipeline core and the Claude Code adapter are built.** The owner started this on
-> 2026-11-23 ("implement our ETL for warehouse 2.0 that is agy+claude"), which
-> is the unified phase `docs/UNIFIED_ANALYSIS_PLAN.md` planned. This document
-> is that phase's schema proposal, the form of the build and the decisions
-> for the owner. What is built is marked in "Slices"; everything else is
-> design. The command and the schema are outside semver until declared
-> stable, and the v1 star schema (`docs/STAR_SCHEMA.md`) is untouched.
+> **Status: EXPERIMENTAL, slices 1 to 4 built** on the branch
+> `feat/warehouse-v2`. The owner started this on 2026-11-23 ("implement our
+> ETL for warehouse 2.0 that is agy+claude", with no foreign keys), which is
+> the unified phase `docs/UNIFIED_ANALYSIS_PLAN.md` planned. This document is
+> that phase's schema proposal, the form of the build and the decisions for
+> the owner. The command and the schema are outside semver until declared
+> stable, and the v1 star schema (`docs/STAR_SCHEMA.md`) is untouched. It has
+> been built from one machine's data only.
 
 Code: `src/ccutils/warehouse/`. Command: `ccutils warehouse build`. The DDL
 is the ground truth for columns (`warehouse/ddl.py`); this document says why
@@ -23,7 +24,7 @@ local-only `internal/unified_analysis_2026-11-23/`, and the counts with their
 conditions are in `CHANGELOG.md` under "Unified analysis, first machine".
 What they found is in the two contract documents as claims
 (`docs/JSONL_CONTRACT.md` claims 14 to 18, `docs/ANTIGRAVITY_CONTRACT.md`
-claims 21 to 23). Not measured: the second machine. Its Claude Code
+claims 21 to 24). Not measured: the second machine. Its Claude Code
 transcripts and its lake are not on the machine this was written on, so every
 rate here is one machine's and the design rests only on what both harnesses
 state structurally.
@@ -72,7 +73,15 @@ Claude Code is read in place from the projects directory for now, through
 the same line relation (`unit, line_no, raw`) a Claude Code lake would give.
 Antigravity is read from the lake's decoded tree through the
 `antigravity_*` views, which stay the one place that decides which archived
-row is a step and where its text was read from.
+row is a step and where its text was read from. The adapter opens the lake
+and never the data root. It reads every machine in the lake base whose
+decoded tree is at the current format; one that is not is skipped whole and
+named, and nothing of it is marked missing.
+
+Conversations are discovered from the index and from the lake manifest,
+because neither is complete (contract claim 24): one the index lists and the
+lake never read is a session with no events, and one the lake holds and the
+index does not list is a session of kind `unknown` with its events.
 
 ## Identity and keys
 
@@ -101,10 +110,10 @@ keys" below is what holds them instead.
 
 | Table | Grain | Type | What it settles |
 |---|---|---|---|
-| `dim_session` | a transcript or a conversation | 1, overwritten | identity across harnesses and machines; the stated tree (parent, root, depth, the call that spawned it); `source_present` and why a session has no events |
+| `dim_session` | a transcript or a conversation | 1, overwritten | identity across harnesses and machines; the stated tree (parent, root, depth, the call that spawned it); `source_present` and why a session has no events. No project column: see `semantic_session` |
 | `dim_workspace` | a directory on a machine | 1 | one normalised path for a `cwd` and a workspace URI, and its class (home, temp, worktree) |
-| `dim_tool` | a tool name in a harness | 1, recomputed | the shared category for tools that are named differently for the same act |
-| `dim_model` | a stated model reference | 1, recomputed | provider and family parsed from the id, and which references are still enum numbers |
+| `dim_tool` | a tool name in a harness | 1, recomputed for every row once per build | the shared category for tools that are named differently for the same act |
+| `dim_model` | a stated model reference | 1, recomputed for every row once per build | provider and family parsed from the id, and which references are still enum numbers |
 | `dim_date`, `dim_time` | a day, a minute | seeded | as in v1 |
 
 ### Bridge
@@ -145,7 +154,8 @@ so an entry type that appears tomorrow with a timestamp becomes a
 
 | View | What a query would get wrong without it |
 |---|---|
-| `semantic_session` | a session's project. Claude Code states no repository, so the name is resolved from every statement on that machine: the session's own stated remote, a stated git root at or above its directory, the worktree layout, then the directory name, with `project_source` saying which |
+| `semantic_workspace` | which project a directory belongs to. Claude Code states a directory and no repository, so the name is resolved from every statement any session on that machine made: the nearest stated git root at or above the path (named by its repository, else by its directory), then the worktree layout, then the directory's own name, with `project_source` saying which. A scratch directory has no project |
+| `semantic_session` | a session's project: its workspace's, or for an agent that ran in a scratch directory its root session's |
 | `semantic_turn` | where a turn starts and ends, what started it, and that inherited events are not its own |
 | `semantic_project` | which machines and harnesses a project was worked on in |
 | `etl.relationship_violations` | every reference that does not resolve, from the declared relationship list |
@@ -206,12 +216,20 @@ be read at all; a row's hash says what changed inside it.
 5. **Check and commit.** Required relationships, then the watermarks of the
    batch's units, then commit. A batch that fails is rolled back and retried
    one unit at a time, so one bad transcript costs one unit; the unit's
-   watermark records the error and the next build tries it again.
+   watermark records the error and the next build tries it again. The retry
+   is itself a row (`etl.build_step.status = 'retried'`), because a batch
+   that only loads unit by unit is a defect a successful build would
+   otherwise hide.
 6. **Missing units.** A unit that is no longer discovered keeps every row.
    Its watermark and its `dim_session.source_present` say the source is
    gone. Three states are never conflated: `is_deleted` (this reading of the
    unit no longer produces the row), `source_present = false` (the harness
    dropped it and the archive kept it), and a unit marked `missing`.
+
+Once per build, after the batches, `dim_tool` and `dim_model` re-derive
+their columns for every row from the row's own name, so a change to the
+vocabulary reaches tools no changed unit mentions. It writes only rows whose
+derived values differ.
 
 Run metadata is `etl.build` (one invocation) and `etl.build_step` (one batch
 step or table merge, with rows read, inserted, updated and soft-deleted, each
@@ -220,6 +238,83 @@ taken from the statement that did it). Every row carries `etl_build_id`,
 filter, and a build that found nothing new stages no unit and merges no
 table. That is the gate from the v1 roadmap's incremental item, and
 `tests/test_warehouse_cdc.py` holds it.
+
+## Reading it
+
+Every statement here is bound against the DDL by
+`tests/test_warehouse_recipes.py`, so a rename cannot leave it behind.
+
+```sql
+-- What the last build read, and what it changed.
+SELECT status, units_discovered, units_new, units_changed, units_reprocess, units_unchanged, units_missing,
+       units_loaded, units_failed, rows_inserted, rows_updated, rows_soft_deleted
+FROM etl.build WHERE started_at = (SELECT max(started_at) FROM etl.build);
+
+-- The rows a given build wrote or changed, per table. Every keyed table carries etl_build_id.
+SELECT table_name, sum(rows_inserted) AS inserted, sum(rows_updated) AS updated, sum(rows_soft_deleted) AS soft_deleted
+FROM etl.build_step
+WHERE step_kind = 'merge' AND etl_build_id = (SELECT etl_build_id FROM etl.build WHERE started_at = (SELECT max(started_at) FROM etl.build))
+GROUP BY table_name;
+
+-- Units that could not be loaded, and batches that only loaded unit by unit.
+SELECT harness, unit_id, error_message FROM etl.source_unit WHERE status = 'failed';
+SELECT etl_build_id, batch_no, harness, error_message FROM etl.build_step WHERE status = 'retried';
+
+-- Every reference that does not resolve. A required one here is a defect; an optional one is a
+-- parent that is not loaded or was removed upstream.
+SELECT child_table, child_column, parent_table, is_required, count(*) AS distinct_values, sum(child_rows) AS child_rows
+FROM etl.relationship_violations GROUP BY ALL;
+
+-- One project across harnesses and machines, and how each session's project was decided.
+SELECT project_name, harness, machine, project_source, count(*) AS sessions
+FROM semantic_session WHERE project_name IS NOT NULL GROUP BY ALL;
+
+-- A session's own timeline: what happened, in order, with the turn each event belongs to.
+SELECT e.ordinal, e.sub_ordinal, e.event_ts, e.event_kind, e.native_type, e.turn_id, e.text
+FROM fact_event e
+WHERE e.session_key = (SELECT session_key FROM dim_session WHERE NOT is_deleted LIMIT 1)
+  AND NOT e.is_deleted AND e.is_inherited IS NOT TRUE;
+
+-- A session's own tool calls by category, errors counted. is_inherited marks history another
+-- session made; a soft-deleted row is one its unit no longer produces.
+SELECT s.harness, t.tool_category, count(*) AS calls, count(*) FILTER (WHERE c.is_error) AS errors
+FROM fact_tool_call c
+JOIN dim_tool t ON t.tool_key = c.tool_key
+JOIN dim_session s ON s.session_key = c.session_key
+WHERE NOT c.is_deleted AND c.is_inherited IS NOT TRUE
+GROUP BY ALL;
+
+-- Usage per model. input_tokens is uncached input in both harnesses; thinking_tokens is stated
+-- by Antigravity only, and model_name is NULL where the harness states an enum number.
+SELECT s.harness, COALESCE(m.model_name, m.model_ref) AS model, count(*) AS responses,
+       sum(u.input_tokens) AS input_tokens, sum(u.output_tokens) AS output_tokens,
+       sum(u.cache_read_tokens) AS cache_read_tokens, sum(u.cache_write_tokens) AS cache_write_tokens
+FROM fact_usage u
+JOIN dim_session s ON s.session_key = u.session_key
+LEFT JOIN dim_model m ON m.model_key = u.model_key
+WHERE NOT u.is_deleted AND u.is_inherited IS NOT TRUE
+GROUP BY ALL;
+
+-- Turns of a session: what started each, and how much it took.
+SELECT t.turn_id, t.started_at, t.ended_at, t.first_event_kind, t.user_message_count, t.tool_call_count
+FROM semantic_turn t
+WHERE t.session_key = (SELECT session_key FROM dim_session WHERE NOT is_deleted LIMIT 1) AND NOT t.is_inherited;
+
+-- The subagents of a session, by what each child states. A parent that is not loaded leaves
+-- parent_session_key pointing at no row, so join from the child.
+SELECT c.session_native_id, c.depth, c.agent_type, c.spawn_call_native_id, p.session_native_id AS parent
+FROM dim_session c LEFT JOIN dim_session p ON p.session_key = c.parent_session_key
+WHERE c.session_kind = 'subagent' AND NOT c.is_deleted;
+```
+
+Three things a query gets wrong without being told:
+
+- `is_deleted` and `is_inherited` are different filters and most questions
+  need both. The first is a row this reading of the source no longer
+  produces; the second is history another session made.
+- A session's project is in `semantic_session`, not `dim_session`.
+- `source_present = FALSE` is a session whose source is gone and whose rows
+  are kept. It is not a deleted session.
 
 ## Privacy
 
@@ -239,8 +334,8 @@ table. That is the gate from the v1 roadmap's incremental item, and
 |---|---|
 | 1. Keys, DDL, relationships, merge, CDC control | built 2026-11-23 |
 | 2. Claude Code adapter: sessions, workspaces, events, tool calls, usage | built 2026-11-23 |
-| 3. Antigravity adapter over the decoded tree, every machine in the lake | next |
-| 4. `ccutils warehouse build`, the three views | next |
+| 3. Antigravity adapter over the decoded tree, every machine in the lake | built 2026-11-23 |
+| 4. `ccutils warehouse build`, the four views | built 2026-11-23 |
 | 5. Copies of another session's history as a view; delegation edge with outcome; background tasks | next |
 | 6. Files touched and `dim_file`; commits | after 5 |
 | 7. Claude Code as a lake source, so the build reads one lake for every machine | needs the owner's decision below |
@@ -275,10 +370,19 @@ Each has a default the code already follows, chosen to be reversible.
 
 ## Known gaps
 
+- Nothing here has met the second machine's data, and no new contract claim
+  has a canary.
+- A Claude Code session in a scratch directory under the temp dir has no
+  project, and on the measured machine that is most root sessions (SDK and
+  plugin runs). Rolling them up to the session that spawned them needs a
+  stated link nobody has measured yet.
+- The file is about the size of the transcripts it was built from
+  (`du -h` on `warehouse.duckdb`): the bottom level is the whole thing, and
+  a tool result is stored as its text and again as its typed payload, as the
+  source states both.
 - Antigravity models are enum numbers until `gen_metadata` is decoded.
 - A copy of history between two Claude Code root sessions is marked only
   where the entry states `forkedFrom`; everywhere else it is a row like any
   other until slice 5, so sums across a continuation count it twice, as v1
   does for messages and usage.
 - Claude Code state lines other than the title are counted, not read.
-- Nothing here has met the second machine's data.

@@ -35,6 +35,17 @@ def default_lake_root():
     return Path.home() / ".ccutils" / "lake"
 
 
+def default_warehouse_output():
+    """Where `ccutils warehouse build` writes when the user passes no ``-o/--output``.
+
+    Home-anchored like the two above and apart from both: a warehouse 2.0
+    file spans every project of every machine in the lake, so it must never
+    land in a working tree, and deleting it to rebuild must not touch the
+    lake it is built from or the v1 archive.
+    """
+    return Path.home() / ".ccutils" / "warehouse"
+
+
 def warn_private_best_effort():
     """One-time notice that --private sanitization is best-effort.
 

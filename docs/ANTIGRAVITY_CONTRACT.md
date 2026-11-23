@@ -1,7 +1,7 @@
 <!-- path-privacy: skip-file -- references universal Antigravity data and install paths (not personal) -->
 # The Antigravity on-disk contract
 
-Last updated: 2026-11-20
+Last updated: 2026-11-23
 
 What `ccutils lake antigravity` assumes about how Google Antigravity (the Gemini
 agentic IDE/hub and its `agy` CLI, from the Windsurf "Cascade" lineage) stores
@@ -540,6 +540,58 @@ in field 4 of the message in field 5.
   repository, which its path alone would not give.
 - Canary: `TestWorkspacesAreStated` (the first workspace against the index
   row, and the slug against the remote, as rates).
+
+## 21. An execution id is a turn
+
+Step metadata `5.12` (claim 17) names the execution a step belongs to.
+
+- Measured 2026-11-23 on one machine's lake, both stores, through the
+  decoded views: nearly every step states one. Within a conversation an
+  execution's own steps are one unbroken run of indices, with a handful of
+  exceptions. An execution opens with a user input or, about as often, with
+  a system message (a child conversation's brief, a finished task's report).
+  Most hold one user input or none; some hold several. A few ids occur in
+  more than one conversation, where a fork replays its source. Counts and
+  conditions are in `CHANGELOG.md` under "Unified analysis, first machine".
+- Consequence: warehouse 2.0 reads `execution_id` as the turn, beside Claude
+  Code's `promptId` (`docs/JSONL_CONTRACT.md` claim 16), keyed on the
+  conversation and the id together. What started a turn is read from its
+  first own step, not assumed to be a user input.
+- Canary: none.
+
+## 22. Usage is stated per step, and a generation can cover more than one such step
+
+- Measured 2026-11-23, same lake: for nearly every generation index one step
+  states usage. For some, two or three do: a checkpoint states its own call
+  under the index of the response after it (claim 18).
+- Consequence: a usage row is keyed on its step, never on the generation
+  index. The index is a column.
+- Canary: none.
+
+## 23. A child's id is in its parent's tool output, and nothing structured ties the call to it
+
+- Measured 2026-11-23, same lake: almost every child conversation's parent is
+  archived and holds a step of a spawning tool. For most children the child's
+  conversation id appears in the output text of one of the parent's tool
+  steps, and for about half in the arguments of one (`manage_subagents`
+  takes conversation ids). No field of the spawning step names the child.
+- Consequence: the edge from a child to its parent is stated by the child
+  (claim 9). The edge from the spawning call to the child is not stated, and
+  is recoverable only by finding the id in text. Nothing reads it yet; when
+  something does it is a view, an exact id match, and it says it was derived.
+- Canary: none.
+
+## 24. The index does not list every conversation the lake holds
+
+- Measured 2026-11-23, same lake: a couple of archived conversation units
+  have no row in the summaries index, one of them with several hundred steps.
+- Consequence: `antigravity_conversations` is built from the index and leaves
+  them out, while `antigravity_steps` has their steps. The warehouse 2.0
+  adapter discovers conversations from the lake manifest as well and loads
+  such a one as a session of kind `unknown`, since parent and depth are
+  stated only in the index. The view itself is not changed
+  (`docs/ROADMAP.md`, "Antigravity lake: known gaps").
+- Canary: none. `tests/test_warehouse_antigravity.py::TestSessions`.
 
 ---
 

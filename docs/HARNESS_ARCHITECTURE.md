@@ -1,6 +1,6 @@
 # Harness architecture: more than one transcript source
 
-Last updated: 2026-11-20
+Last updated: 2026-11-23
 
 > **Status: PROPOSED.** Phase 0 is built: the harness-generic lake runner
 > and the Antigravity lake source, shipped as the EXPERIMENTAL `ccutils lake`
@@ -28,6 +28,12 @@ repeat the assume-instead-of-measure failure `docs/JSONL_CONTRACT.md` exists
 to prevent. Antigravity makes the point: its transcripts are SQLite files of
 protobuf blobs, not lines. Other candidates are Cowork's `audit.jsonl`,
 Claude.ai exports, and plain Gemini CLI chats.
+
+> **2026-11-23:** that analysis started and went through to a build.
+> Warehouse 2.0 (`docs/WAREHOUSE_V2.md`) is the neutral staging and the
+> harness-blind tables this document sketched, built net new beside the v1
+> schema. Phases 2 to 4 below are superseded by it, except that Claude Code
+> is still read in place and not from a lake.
 
 ## Principles
 

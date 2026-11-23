@@ -209,14 +209,18 @@ class Build:
             [utcnow(), counts.rows_read, counts.rows_inserted, counts.rows_updated, counts.rows_soft_deleted, step_id],
         )
 
-    def note_failure(self, name: str, *, harness: str, error: str) -> None:
-        """A failed step row, written after the rollback that removed the real one."""
+    def note_failure(self, name: str, *, harness: str, error: str, retried: bool = False) -> None:
+        """A step row for something that failed, written after the rollback
+        that removed the real one. `retried` marks a batch that was rolled
+        back and then loaded one unit at a time: the build can still succeed,
+        and the row is what says a batch did not load the first time."""
         self._order += 1
         now = utcnow()
         self.conn.execute(
             "INSERT INTO etl.build_step (step_id, etl_build_id, batch_no, step_order, step_name, step_kind, "
-            "harness, status, started_at, completed_at, error_message) VALUES (?, ?, ?, ?, ?, 'stage', ?, 'failed', ?, ?, ?)",
-            [uuid.uuid4().hex, self.build_id, self.batch_no, self._order, name, harness, now, now, error],
+            "harness, status, started_at, completed_at, error_message) VALUES (?, ?, ?, ?, ?, 'stage', ?, ?, ?, ?, ?)",
+            [uuid.uuid4().hex, self.build_id, self.batch_no, self._order, name, harness,
+             "retried" if retried else "failed", now, now, error],
         )
 
     def record_plan(self, plan: Plan) -> None:

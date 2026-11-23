@@ -100,6 +100,7 @@ class TestFirstBuild:
         adapter = _two_units()
         result = build.run_build(conn, [adapter])
         assert (result.status, result.units_new, result.units_loaded, result.units_failed) == ("success", 2, 2, 0)
+        assert result.batches_retried == 0
         assert [(r[0], r[1], r[2]) for r in _events(conn)] == [
             ("s1", "e1", "hello"), ("s1", "e2", "world"), ("s2", "e1", "other")]
         marks = conn.execute(
@@ -234,9 +235,11 @@ class TestAFailingUnitCostsOneUnit:
         assert [r[0] for r in _events(conn)] == ["s2"]
         row = conn.execute("SELECT status, error_message FROM etl.source_unit WHERE unit_id = 's1'").fetchone()
         assert row[0] == "failed" and "cannot read s1" in row[1]
+        # The batch that was rolled back, and the unit that could not be loaded alone.
         assert conn.execute(
-            "SELECT count(*) FROM etl.build_step WHERE etl_build_id = ? AND status = 'failed'",
-            [result.build_id]).fetchone()[0] >= 1
+            "SELECT status, count(*) FROM etl.build_step WHERE etl_build_id = ? AND status <> 'success' "
+            "GROUP BY 1 ORDER BY 1", [result.build_id]).fetchall() == [("failed", 1), ("retried", 1)]
+        assert result.batches_retried == 1
 
     def test_a_failed_unit_is_tried_again_by_the_next_build(self, conn):
         adapter = _two_units()

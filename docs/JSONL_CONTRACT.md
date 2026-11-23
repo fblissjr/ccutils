@@ -1,6 +1,6 @@
 # The Claude Code JSONL contract
 
-Last updated: 2026-10-13
+Last updated: 2026-11-23
 
 What this pipeline assumes about the transcript format it reads. Claude Code
 ships continuously and this format is not versioned or documented upstream, so
@@ -314,6 +314,10 @@ timestamps, so one call sits in several transcripts.
   stopped and another carried on, the first is recognisable only because it
   ended first. Where two sessions share a prefix and both go on, nothing in
   either file says which is the original.
+- Corrected 2026-11-23: some do state it. A few root transcripts carry
+  `forkedFrom` on every copied entry (claim 18). It covers a minority of the
+  entries two root transcripts share, so the bullet above still describes
+  the rest.
 - Measured corpus-wide by a raw scan on 2026-10-13. The counts and their
   conditions are in `CHANGELOG.md` under "Claim 12 of the JSONL contract". To
   re-derive them on the current corpus:
@@ -389,6 +393,93 @@ per hash. It repeats what the conversation's own entries already hold.
   `fact_messages`' type filter turns it red.
 - Not established: what `api-request-shape` and `api-request` state beyond
   referencing blobs. Neither is read by any populator (claim 9).
+
+## 14. A session uuid is not a key across project directories
+
+The same session uuid can be the stem of a transcript in two project
+directories.
+
+- Measured corpus-wide on 2026-11-23: it happens, rarely. Counts and
+  conditions are in `CHANGELOG.md` under "Unified analysis, first machine".
+- Not established: what writes the second file (a move between directories is
+  one candidate: `relocated` entries exist and are not read).
+- Consequence: warehouse 2.0 identifies a root session by its file's place
+  below the projects directory, `<project-dir>/<uuid>`, and never by the uuid
+  alone (`docs/WAREHOUSE_V2.md`, "Identity and keys"). The v1 warehouse keys
+  on the uuid, where the two files merge into one session.
+- Canary: none. A key that is too short does not fail: it merges.
+
+## 15. An agent id repeats under different parents, and a parent's transcript goes while its agents stay
+
+- Measured corpus-wide on 2026-11-23: a small number of agent ids sit under
+  more than one parent session, and no two agent files share both a parent
+  and a stem. A large share of agent transcripts have no parent transcript
+  on disk: the parent's directory and its `subagents/` are there, and
+  `<parent-uuid>.jsonl` is not. Counts are in the same `CHANGELOG.md` entry.
+- Not established: what removes the parent's file and when. The agents' own
+  files are older than every root transcript on that machine, so it reads as
+  a cleanup that takes root transcripts and leaves their directories.
+- Consequence: `agent-<id>` alone is not an identity. Warehouse 2.0 keys an
+  agent on its file's place, parent included. The v1 warehouse keys on
+  `agent-<id>` and merges the collisions.
+- Consequence: a parent reference that does not resolve is the normal case,
+  not a defect, and is declared optional (`warehouse/ddl.py::RELATIONSHIPS`).
+- Consequence: Claude Code's own store is not durable. A warehouse that is
+  rebuilt from it loses what was removed since the last build, which is the
+  case for archiving it (`docs/WAREHOUSE_V2.md`, decision 2).
+- Canary: none. `tests/test_warehouse_claude_code.py::TestSessionIdentity`
+  holds the first consequence on a fixture.
+
+## 16. A user entry states its turn
+
+`promptId` is on user entries, the prompt and every tool result that follows
+it, and names the prompt that started the turn.
+
+- Measured corpus-wide on 2026-11-23: nearly every user entry of a root
+  transcript states one, from the oldest version that machine holds. In agent
+  transcripts a majority do, and the id there is the parent's: the same
+  `promptId` is in the parent and in the agents it spawned during that turn.
+  Assistant entries state none. Counts are in the same `CHANGELOG.md` entry.
+- A turn is not one prompt. Most ids have exactly one prompt of their own in
+  the file; some have several (a message sent while the turn was running),
+  and some have none (the prompt is in another transcript).
+- Consequence: warehouse 2.0 reads a turn as the stated id, carried forward
+  to the entries after the user entry that states it, and keys it on the
+  session and the id together, since the id alone spans transcripts. Entries
+  before the first stated id have no turn.
+- Canary: none. `tests/test_warehouse_claude_code.py::TestTurns`.
+
+## 17. A response's usage is restated on each of its entries, and the last one is final
+
+Claim 3 says each entry of a response repeats its `usage`. The copies are
+not equal.
+
+- Measured corpus-wide on 2026-11-23: for a share of responses the entries
+  state different usage. Where they differ, the latest entry's output tokens
+  are the larger, and in no response the smaller. Summed over the corpus, the
+  first entries' output tokens fall well short of the last entries'. Counts
+  are in the same `CHANGELOG.md` entry.
+- Consequence: warehouse 2.0 reads a response's usage from its last entry.
+- Consequence: the v1 `fact_token_usage` keeps a response's FIRST entry
+  (`etl/fact_token_usage.py`, the `QUALIFY ... ORDER BY sequence_num`), so
+  its output tokens are understated for those responses. Recorded as a
+  defect in `docs/ROADMAP.md`; not fixed there.
+- Canary: none. `tests/test_warehouse_claude_code.py::TestUsage` holds the
+  reading on a fixture.
+
+## 18. Some copied entries state where they came from
+
+- Measured corpus-wide on 2026-11-23: a few root transcripts carry
+  `forkedFrom: {sessionId, messageUuid}` on user, assistant, attachment and
+  system entries. Every one names a session other than its own file's and
+  keeps the uuid it names. Counts are in the same `CHANGELOG.md` entry.
+- Not established: what `session_id` (snake case, beside `sessionId`) means.
+  On root transcripts it sometimes differs from `sessionId` and names another
+  transcript on disk, and the entry's uuid is usually not in that transcript,
+  so it is not a copy marker. Nothing reads it.
+- Consequence: warehouse 2.0 marks such an entry inherited and names its
+  owner. Copies that state nothing are still rows like any other.
+- Canary: none. `TestInheritedHistory` in the same test file.
 
 ---
 

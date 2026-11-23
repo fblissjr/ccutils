@@ -125,3 +125,125 @@ def simple_session() -> list[dict]:
         system("s1", 7, "turn_duration", durationMs=6000),
         state("last-prompt", lastPrompt="fix the parser"),
     ]
+
+
+# ---------------------------------------------------------------------------
+# Antigravity: a CLI store in the measured shape, mirrored into a lake and
+# decoded (docs/ANTIGRAVITY_CONTRACT.md claims 17, 18 and 20).
+# ---------------------------------------------------------------------------
+
+AGY_STORE = "antigravity-cli"
+AGY_ROOT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+AGY_CHILD = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+AGY_INDEX_ONLY = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+AGY_CALL = ("call_1", "run_command", '{"CommandLine": "ls", "Cwd": "/Users/dev/workspace/proj"}')
+AGY_REMOTE = "https://dev:s3cret@git.example.com/team/Proj.git"
+
+
+def _agy():
+    import helpers_antigravity as a
+
+    return a
+
+
+def agy_root_rows(t: int) -> list[tuple]:
+    a = _agy()
+    return [
+        a.cli_step_row(0, a.USER_INPUT, t, owner=AGY_ROOT, source=4, text="list the files"),
+        a.cli_step_row(1, a.PLANNER_RESPONSE, t + 1, owner=AGY_ROOT, text="Listing.", thinking="ls first",
+                       calls=(AGY_CALL,), usage={2: 100, 3: 20, 5: 5000, 9: 7}, generation=0, model_enum=1417),
+        a.cli_step_row(2, a.GENERIC, t + 2, owner=AGY_ROOT, tool=AGY_CALL, output="a.py\n"),
+        a.cli_step_row(3, a.PLANNER_RESPONSE, t + 3, owner=AGY_ROOT, text="One file.", usage={2: 130, 3: 4},
+                       generation=1, model_enum=1417, execution_id="exec-2"),
+    ]
+
+
+def agy_child_rows(t: int) -> list[tuple]:
+    """A child that opens with two steps replayed from its parent."""
+    a = _agy()
+    return [
+        a.cli_step_row(0, a.USER_INPUT, t, owner=AGY_ROOT, source=4, text="list the files"),
+        a.cli_step_row(1, a.PLANNER_RESPONSE, t + 1, owner=AGY_ROOT, text="Listing.", thinking="ls first",
+                       calls=(AGY_CALL,), usage={2: 100, 3: 20, 5: 5000, 9: 7}, generation=0, model_enum=1417),
+        a.cli_step_row(2, a.SYSTEM_MESSAGE, t + 10, owner=AGY_CHILD, source=5, text="You are a worker.",
+                       execution_id="exec-child"),
+        a.cli_step_row(3, a.PLANNER_RESPONSE, t + 11, owner=AGY_CHILD, thinking="worker plan",
+                       usage={2: 50, 3: 5}, generation=0, execution_id="exec-child"),
+    ]
+
+
+def agy_insert(db: Path, rows: list[tuple]) -> None:
+    import sqlite3
+
+    a = _agy()
+    conn = sqlite3.connect(db)
+    conn.executemany(
+        f"INSERT INTO steps ({', '.join(a._STEP_COLUMNS)}) VALUES ({', '.join('?' for _ in a._STEP_COLUMNS)})", rows)
+    conn.commit()
+    conn.close()
+
+
+def agy_workspaces(db: Path, *entries: tuple[str, str | None, str | None, str | None, str | None]) -> None:
+    """State workspaces in a conversation's metadata blob: (uri, git root uri, owner/repo, remote, branch)."""
+    import sqlite3
+
+    a = _agy()
+    blob = b""
+    for uri, git_root, slug, remote, branch in entries:
+        parts = [a.f_str(1, uri)]
+        if git_root:
+            parts.append(a.f_str(2, git_root))
+        if slug or remote:
+            parts.append(a.f_msg(3, *([a.f_str(1, slug)] if slug else []), *([a.f_str(2, remote)] if remote else [])))
+        if branch:
+            parts.append(a.f_str(4, branch))
+        blob += a.f_msg(1, *parts)
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE trajectory_metadata_blob SET data = ?", (blob,))
+    conn.commit()
+    conn.close()
+
+
+def make_agy_home(root: Path) -> Path:
+    """A data root with one CLI store: a root conversation, its child, and a
+    third conversation the index lists and the disk no longer holds."""
+    a = _agy()
+    store = root / AGY_STORE
+    t = a.BASE_TS
+    for conv, rows in ((AGY_ROOT, agy_root_rows(t)), (AGY_CHILD, agy_child_rows(t))):
+        db = store / "conversations" / f"{conv}.db"
+        a.write_conversation_db(db, conv, [])
+        agy_insert(db, rows)
+    agy_workspaces(store / "conversations" / f"{AGY_ROOT}.db",
+                   ("file://" + CWD, "file://" + CWD, "team/Proj", AGY_REMOTE, "main"),
+                   ("file://" + CWD + "/docs", None, None, None, None))
+    logs = store / "brain" / AGY_ROOT / ".system_generated" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "transcript_full.jsonl").write_text("\n".join([
+        a.cli_transcript_line(0, "USER_INPUT", t, content="<USER_REQUEST>\nlist the files\n</USER_REQUEST>",
+                              source="USER_EXPLICIT"),
+        a.cli_transcript_line(1, "PLANNER_RESPONSE", t + 1, content="Listing.", thinking="ls first"),
+        a.cli_transcript_line(2, "GENERIC", t + 2, content="Output:\na.py\n"),
+        a.cli_transcript_line(3, "PLANNER_RESPONSE", t + 3, content="One file."),
+    ]) + "\n")
+    a.write_summaries_db(store / "conversation_summaries.db", [
+        {"conversation_id": AGY_ROOT, "step_count": 4, "title": "List files", "app_data_dir": AGY_STORE,
+         "workspace_uris": json.dumps(["file://" + CWD])},
+        {"conversation_id": AGY_CHILD, "step_count": 4, "parent_conversation_id": AGY_ROOT, "nesting_depth": 1,
+         "agent_name": "worker", "app_data_dir": AGY_STORE, "workspace_uris": json.dumps(["file://" + CWD])},
+        {"conversation_id": AGY_INDEX_ONLY, "step_count": 9, "title": "Pruned long ago", "app_data_dir": AGY_STORE,
+         "workspace_uris": "[]"},
+    ])
+    return root
+
+
+def mirror_and_decode(home: Path, lake_base: Path, machine: str = "box-a", *, include_thinking: bool = True) -> Path:
+    """Run the lake and the decode for `machine`; returns the lake base."""
+    from ccutils.parsers.antigravity import AntigravitySource, shaped
+    from ccutils.parsers.lake import write_lake
+
+    machine_root = lake_base / f"machine={machine}"
+    result = write_lake(AntigravitySource(app_bundle=None), lake_root=machine_root, root=home)
+    assert not result.has_errors, result.counts()
+    shaped.shape_lake(machine_root, include_thinking=include_thinking)
+    return lake_base

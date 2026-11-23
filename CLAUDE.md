@@ -12,8 +12,9 @@ Reference docs (read these instead of expanding this file):
 - `docs/STAR_SCHEMA.md` -- every table/view, lineage convention, run-metadata grains, populator order. Describes the warehouse **as built**.
 - `docs/ETL_ARCHITECTURE.md` -- the layering the ETL is **moving to**, and the three rules that decide where a new table/view/populator belongs. **DECIDED, NOT YET IMPLEMENTED**: existing populators do not conform, but anything added from now on should be born conforming. Sequence and open items in `docs/ROADMAP.md`; per-item specs in the untracked `internal/plans/etl_layer_rewrite.md`.
 - `docs/HARNESS_ARCHITECTURE.md` -- **PROPOSED**: how transcript sources other than Claude Code fit the tiers (per-harness native Tier 1, neutrality at Tier 2), and the phase plan. Read before adding any second-harness code.
-- `docs/UNIFIED_ANALYSIS_PLAN.md` -- **PLANNED, not started**: the phase that measures both harnesses on both machines together and proposes a net-new unified schema, with what waits for it. **Read before building anything that models one harness alone or joins two.**
+- `docs/UNIFIED_ANALYSIS_PLAN.md` -- **STARTED 2026-11-23 on one machine**: the phase that measures both harnesses on both machines together and proposes a net-new unified schema, with what waits for it. Its output so far is `docs/WAREHOUSE_V2.md`; the second machine and the acceptance test are still owed. **Read before building anything that models one harness alone or joins two.**
 - `docs/ANTIGRAVITY_CONTRACT.md` -- where Google Antigravity stores everything and the measured claims `ccutils lake antigravity` relies on; the Antigravity counterpart of `JSONL_CONTRACT.md`.
+- `docs/WAREHOUSE_V2.md` -- **EXPERIMENTAL, built**: warehouse 2.0 (`src/ccutils/warehouse/`, `ccutils warehouse build`), both harnesses in one star schema beside v1. Keys, tables, the CDC pipeline, the adapter contract, and four decisions still the owner's. **Read before touching `src/ccutils/warehouse/`.** Its rules differ from v1's: no foreign keys, every key over the whole identity, soft-delete scoped to the batch's units.
 - `.claude/skills/` -- task-scoped skills (`etl-dev`, `query-warehouse`, `render-exports`, `release`) with on-demand reference files; they load the detail above progressively, so prefer triggering the matching skill over re-reading the docs wholesale.
 
 ## Architecture in one paragraph
@@ -67,6 +68,9 @@ Four tiers: Claude Code JSONL -> Parquet lake (`parsers/parquet_writer.py`, re-d
 - DuckDB DML via `conn.execute(...)` returns the affected-row count as a one-row result -- that is how step counts stay real.
 - `pydantic.alias_generators.to_camel` breaks on all-caps abbreviations (`sourceToolUseID` etc.) -- explicit `Field(alias=...)`; grep `alias=` in `parsers/models.py`.
 - Stdlib `json` is the project convention; do not migrate to orjson.
+- An in-memory DuckDB connection spills into `./.tmp` of the WORKING directory. Give any helper connection that reads real data a `temp_directory` (`warehouse/sources/antigravity.py::_helper`), and bound what one statement reads: a query over every transcript at once was killed for memory and left its spill in the repository, untracked and not ignored.
+- A cleanup statement in a `finally` raises "transaction is aborted" when the statement before it failed inside a transaction, and that hides the first error. Suppress the cleanup, never the cause (`warehouse/merge.py`, `warehouse/cdc.py::registered`).
+- Casting a string with a UTC offset to `TIMESTAMP` keeps the wall time and drops the offset. Use `warehouse/keys.py::utc_timestamp_sql`.
 - `conn.executemany` runs one row at a time. Seed or load with one set-based `INSERT ... SELECT`, passing as parameters whatever Python owns (`schemas/star/schema.py::_seed_dim_time`); a recording connection in `tests/test_dim_date_time_v15.py` holds the form.
 
 ## Workflow recipes

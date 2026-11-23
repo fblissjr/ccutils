@@ -60,6 +60,9 @@ class BuildResult:
     rows_inserted: int = 0
     rows_updated: int = 0
     rows_soft_deleted: int = 0
+    # Batches that were rolled back and loaded one unit at a time. Not a
+    # failure by itself, and never silent: each is a row in etl.build_step.
+    batches_retried: int = 0
     failures: list[tuple[Unit, str]] = field(default_factory=list)
 
 
@@ -118,6 +121,7 @@ def run_build(conn, adapters: list, *, include_thinking: bool = True,
         build.record_plan(plan)
 
         loaded = 0
+        retried = 0
         failures: list[tuple[Unit, str]] = []
         todo = sorted(plan.to_load, key=lambda u: (u.harness, u.machine, u.unit_id))
         for batch_no, batch in enumerate(batches(todo, max_bytes=max_batch_bytes, max_units=max_batch_units), 1):
@@ -131,8 +135,11 @@ def run_build(conn, adapters: list, *, include_thinking: bool = True,
                 # The batch is rolled back whole. Find the unit that broke it
                 # by loading each alone; the others are not made to wait.
                 singles = batch if len(batch) > 1 else []
-                if not singles:
-                    error = f"{type(batch_error).__name__}: {batch_error}"
+                error = f"{type(batch_error).__name__}: {batch_error}"
+                if singles:
+                    retried += 1
+                    build.note_failure("batch", harness=adapter.harness, error=error, retried=True)
+                else:
                     failures.append((batch[0], error))
                     failed_here += 1
                     build.note_failure("batch", harness=adapter.harness, error=error)
@@ -169,7 +176,8 @@ def run_build(conn, adapters: list, *, include_thinking: bool = True,
         build_id=build.build_id, status=status, units_discovered=plan.discovered, units_new=len(plan.new),
         units_changed=len(plan.changed), units_reprocess=len(plan.reprocess), units_unchanged=len(plan.unchanged),
         units_missing=len(plan.missing), units_loaded=loaded, units_failed=len(failures),
-        rows_inserted=row[0], rows_updated=row[1], rows_soft_deleted=row[2], failures=failures,
+        rows_inserted=row[0], rows_updated=row[1], rows_soft_deleted=row[2], batches_retried=retried,
+        failures=failures,
     )
 
 
@@ -185,3 +193,7 @@ def build_warehouse(output_dir: Path | str, adapters: list, **options) -> BuildR
         return run_build(conn, adapters, **options)
     finally:
         conn.close()
+        for adapter in adapters:
+            close = getattr(adapter, "close", None)
+            if close is not None:
+                close()

@@ -1,8 +1,26 @@
 # Unified analysis: the plan
 
-Status: **PLANNED, not started.** Written 2026-11-20 on the owner's direction.
-Nothing in this document is built. It says what the phase is, what it must
-answer, what it produces, and what waits for it.
+Status: **STARTED 2026-11-23, on one machine.** Written 2026-11-20 on the
+owner's direction. On 2026-11-23 the owner started the phase and asked for
+it to go through to an implementation, which this plan had kept apart
+("ships no table, view or command"). What exists against "What it produces"
+below:
+
+1. The filled correspondence: `docs/WAREHOUSE_V2.md`, for one machine. The
+   claims behind it are in the two contract documents.
+2. The schema proposal: the same document, and built
+   (`src/ccutils/warehouse/`).
+3. The form of the build: decided by the owner, an ETL with change capture.
+4. The decisions for the owner: four, in the same document.
+5. A restated roadmap: `docs/ROADMAP.md`, "Next session". The release map
+   is not restated; it waits on decision 1.
+6. The acceptance test: not written.
+
+Not done, and still owed by this plan's own rules: the second machine, the
+test-bed repository with its git history as ground truth, and a canary for
+each new claim (every one says it has none).
+
+The rest of this document is the plan as written.
 
 ## Why this comes before any more building
 

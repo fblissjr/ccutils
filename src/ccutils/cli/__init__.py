@@ -9,6 +9,7 @@ from .open_cmd import open_cmd
 from .audit_cmd import audit_cmd
 from .guide_cmd import guide_cmd
 from .lake_cmd import lake_cmd
+from .warehouse_cmd import warehouse_cmd
 
 
 @click.group(cls=DefaultGroup, default="convert", default_if_no_args=True)
@@ -40,6 +41,9 @@ cli.add_command(open_cmd, "open")
 cli.add_command(audit_cmd, "audit")
 cli.add_command(guide_cmd, "guide")
 cli.add_command(lake_cmd, "lake")
+# `warehouse` builds warehouse 2.0 (experimental): both harnesses, every
+# machine in the lake, incremental. docs/WAREHOUSE_V2.md.
+cli.add_command(warehouse_cmd, "warehouse")
 
 
 # Tombstones for the removed names.
