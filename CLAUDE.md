@@ -13,7 +13,7 @@ Reference docs (read these instead of expanding this file):
 - `docs/ANTIGRAVITY_CONTRACT.md` -- where Google Antigravity stores everything and the measured claims the Antigravity lake and adapter rely on.
 - `docs/HARNESS_ARCHITECTURE.md` -- the principles for more than one transcript source (per-harness native Tier 1, neutrality at Tier 2). Its phase plan is superseded by `docs/WAREHOUSE.md`.
 - `docs/UNIFIED_ANALYSIS_PLAN.md` -- the phase that measures both harnesses on both machines. Started on one machine; the second machine and the acceptance test are still owed.
-- `.claude/skills/` -- `render-exports` is current. `etl-dev`, `query-warehouse` and `release` still describe the v1 warehouse, which is gone: do not follow them for warehouse work until they are rewritten.
+- `.claude/skills/` -- `render-exports` (the HTML/Markdown exporters), `etl-dev` (changing the warehouse or a lake), `query-warehouse` (answering questions from the warehouse), `release`. Each routes to the docs above rather than repeating them.
 
 ## Architecture in one paragraph
 
@@ -84,6 +84,7 @@ Method:
 - A cleanup statement in a `finally` raises "transaction is aborted" when the statement before it failed inside a transaction, and that hides the first error. Suppress the cleanup, never the cause (`warehouse/merge.py`, `warehouse/cdc.py::registered`).
 - Casting a string with a UTC offset to `TIMESTAMP` keeps the wall time and drops the offset. Use `warehouse/keys.py::utc_timestamp_sql`.
 - A Parquet file's size says little about what its rows take in memory; read the uncompressed size from the footer (`warehouse/sources/claude_code.py::size_bytes`).
+- Each DuckDB JSON function holds a parse of its whole input vector while it runs, so memory is the number of JSON functions over a column times the bytes of a vector. Read many fields of a line with one multi-path call (`json_extract_string(j, ['$.a', '$.b'])`), keep a window over narrow columns, and hand large lines over in small record batches (`warehouse/sources/claude_code.py::_ENTRY_SQL`, `TestMemory`).
 - `conn.executemany` runs one row at a time. Seed or load with one set-based `INSERT ... SELECT`, or register an Arrow table (`warehouse/cdc.py::registered`).
 - Stdlib `json` is the project convention; do not migrate to orjson.
 

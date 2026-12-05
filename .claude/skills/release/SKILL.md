@@ -25,14 +25,14 @@ If any check fails, report and stop.
 
 ### Step 3: Bump version -- three places, together
 
-Per `.claude/skills/etl-dev/references/migrations-and-versioning.md`, these
-move together or lineage rows from different contracts become
-indistinguishable:
+Per `CLAUDE.md`, "Versioning", these move together: `PARSER_VERSION`
+stamps lake rows and every warehouse row, so rows from different code would
+otherwise be indistinguishable:
 
 1. `pyproject.toml` -- `version = "{new_version}"`
 2. `src/ccutils/_version.py` -- `PARSER_VERSION = "{new_version}"` (stamps
-   every lineage row; bump even if only populator semantics changed, not
-   just the pyproject version)
+   lake rows and every warehouse row; bump it with the pyproject version
+   every time)
 3. `CHANGELOG.md` -- promote `[Unreleased]` to `## {new_version}` (rename
    the heading; leave a fresh empty `[Unreleased]` above it for subsequent work)
 
@@ -40,8 +40,9 @@ indistinguishable:
 
 A release is when a stale sentence gets published. Before tagging:
 
-1. `uv run pytest tests/test_query_recipes.py --confcutdir=tests` -- every
-   SQL recipe in the query-warehouse skill still binds against the schema.
+1. `uv run pytest tests/test_warehouse_recipes.py --confcutdir=tests` --
+   every SQL recipe in `docs/WAREHOUSE.md` and `README.md` still binds
+   against the schema.
 2. For each name the promoted CHANGELOG section says was removed or renamed,
    grep `README.md`, `docs/`, `.claude/skills/` and the CLI help for it.
 3. If the `claim-audit` skill is installed, run it over `README.md` and the
