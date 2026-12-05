@@ -28,14 +28,16 @@ import random
 
 import pytest
 
+from conftest import REAL_HOME
+
 SAMPLE_SIZE = 60
+# Read through REAL_HOME: every test runs with HOME pointed elsewhere.
+CLAUDE_PROJECTS = REAL_HOME / ".claude" / "projects"
 SEED = 23
 
 
 def _corpus_files():
-    from pathlib import Path
-
-    root = Path.home() / ".claude" / "projects"
+    root = CLAUDE_PROJECTS
     if not root.is_dir():
         return []
     return [f for f in root.glob("**/*.jsonl")]

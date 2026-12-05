@@ -29,6 +29,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import REAL_HOME
 from helpers_antigravity import (
     REAL_CONVERSATION_DDL,
     REAL_SUMMARIES_DDL,
@@ -40,7 +41,7 @@ from helpers_antigravity import (
     timestamp_seconds,
 )
 
-ROOT = Path.home() / ".gemini"
+ROOT = REAL_HOME / ".gemini"  # HOME points elsewhere in every test
 DB_STORES = ("antigravity", "antigravity-cli")
 
 

@@ -2,11 +2,31 @@
 """Pytest configuration and fixtures for claude-code-transcripts tests."""
 
 import json
+import os
+import pwd
 import tempfile
 from pathlib import Path
 
 import pytest
 import webbrowser
+
+# The developer's home, from the password database: unlike `Path.home()` it
+# does not follow `HOME`, which `no_real_home` points elsewhere for every
+# test. Only the corpus canaries may read it.
+REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+@pytest.fixture(autouse=True)
+def no_real_home(monkeypatch, tmp_path_factory):
+    """No test writes under the developer's home through a default.
+
+    The lake, the warehouse and the rendered archive all default under
+    `Path.home() / ".ccutils"`. A test that ran `ccutils lake` without `-o`
+    once wrote the real lake base and named the machine there
+    (`test_test_isolation.py`). Each test gets its own empty home, so a
+    default also cannot carry one test's state into the next.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
 
 
 @pytest.fixture(scope="session")

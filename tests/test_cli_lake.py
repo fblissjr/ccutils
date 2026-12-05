@@ -86,9 +86,14 @@ def test_unknown_store_exits_2_before_touching_anything(home, tmp_path):
     assert not out.exists()
 
 
-def test_unknown_harness_exits_2():
-    result = invoke("claude_code")
+def test_unknown_harness_exits_2(tmp_path):
+    # It once named `claude_code`, which became a harness: the test then ran a
+    # real lake through the default output and stayed red only by luck.
+    out = tmp_path / "out"
+    result = invoke("codex", "-o", str(out))
     assert result.exit_code == 2
+    assert "'codex' is not one of" in result.output
+    assert not out.exists()
 
 
 def test_held_lock_exits_1(home, tmp_path):
