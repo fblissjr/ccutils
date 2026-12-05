@@ -459,6 +459,13 @@ Taken by the owner on 2026-11-23:
   (`du -h` on `warehouse.duckdb`): the bottom level is the whole thing, and a
   tool result is stored as its text and again as its typed payload, as the
   source states both.
+- Staging a Claude Code transcript still needs memory in proportion to the
+  largest transcript of a batch, and DuckDB does not spill it. The 3.3 GB agent
+  transcript on the measured machine builds at the default limit and fails
+  under a 16 GB cap: `_cc_e` holds each line's JSON and its block list (5.8 GB
+  for it), and `_RESULT_SQL` runs two windows and a join over the full result
+  blocks. Narrowing those as `_TURN_SQL` narrowed the turn is the next step.
+  Typical transcripts are far below it: a 95 MB one stages in under 1 GB.
 - Antigravity models are enum numbers until `gen_metadata` is decoded.
 - A copy of history between two Claude Code root sessions is marked only
   where the entry states `forkedFrom`; everywhere else it is a row like any

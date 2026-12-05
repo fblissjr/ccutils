@@ -37,6 +37,7 @@ import json
 from pathlib import Path
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from ccutils.parsers.claude_code import HARNESS as LAKE_HARNESS
@@ -47,6 +48,8 @@ from ccutils.warehouse import keys, vocab
 from ccutils.warehouse.cdc import Unit, registered
 
 UNIT_KIND = "transcript"
+# The most bytes of transcript lines handed to DuckDB in one record batch.
+RAW_BATCH_BYTES = 8 * 1024 * 1024
 
 _RAW = pa.schema([("unit_key", pa.string()), ("line_no", pa.int64()), ("raw", pa.large_binary())])
 _INFO = pa.schema([
@@ -62,6 +65,25 @@ _OBSERVED = pa.schema([
 ])
 
 # One pass over the batch's lines: what each entry states, read once.
+#
+# Read once in the literal sense. Each JSON function holds a parse of its whole
+# input vector (up to 2,048 lines) while the vector is projected, so the cost
+# of this statement is the number of JSON functions times the bytes of a
+# vector. With a function per field (22 of them) one 95 MB transcript needed
+# more than 2 GB and a 3.3 GB one more than 100 GB. Every scalar is now one
+# multi-path extraction, the two type checks a second, and `_bounded_batches`
+# bounds the bytes of a vector.
+_ENTRY_PATHS = (
+    "$.type", "$.timestamp", "$.uuid", "$.parentUuid", "$.subtype", "$.promptId", "$.cwd", "$.gitBranch",
+    "$.version", "$.entrypoint", "$.isMeta", "$.isCompactSummary", "$.message.id", "$.message.model",
+    "$.forkedFrom.sessionId",
+)
+
+
+def _field(path: str) -> str:
+    return f"f[{_ENTRY_PATHS.index(path) + 1}]"
+
+
 _ENTRY_SQL = """
 CREATE OR REPLACE TEMP TABLE _cc_e AS
 WITH decoded AS (
@@ -73,36 +95,65 @@ parsed AS (
            CASE WHEN json_valid(text) AND json_type(text) = 'OBJECT' THEN CAST(text AS JSON) END AS j
     FROM decoded
     WHERE text IS NULL OR NOT regexp_full_match(text, '\\s*')   -- a blank line is not a line of the transcript
+),
+read AS (
+    SELECT unit_key, line_no, j,
+           json_extract_string(j, [{paths}]) AS f,
+           json_type(j, ['$.message.usage', '$.message.content']) AS ft
+    FROM parsed
 )
 SELECT unit_key, line_no, j,
-       json_extract_string(j, '$.type') AS type,
+       {type} AS type,
        {ts} AS ts,
-       json_extract_string(j, '$.uuid') AS uuid,
-       json_extract_string(j, '$.parentUuid') AS parent_uuid,
-       json_extract_string(j, '$.subtype') AS subtype,
-       -- A user entry states the prompt that started its turn; the entries
-       -- after it belong to that turn until the next one is stated (claim 16).
-       last_value(json_extract_string(j, '$.promptId') IGNORE NULLS) OVER (
-           PARTITION BY unit_key ORDER BY line_no ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-       ) AS turn_id,
-       CASE WHEN json_extract_string(j, '$.cwd') = '/' THEN '/'
-            ELSE NULLIF(rtrim(json_extract_string(j, '$.cwd'), '/'), '') END AS cwd,
-       json_extract_string(j, '$.gitBranch') AS git_branch,
-       json_extract_string(j, '$.version') AS version,
-       json_extract_string(j, '$.entrypoint') AS entrypoint,
-       COALESCE(json_extract_string(j, '$.isMeta') = 'true', FALSE) AS is_meta,
-       COALESCE(json_extract_string(j, '$.isCompactSummary') = 'true', FALSE) AS is_compact,
-       json_extract_string(j, '$.message.id') AS msg_id,
-       json_extract_string(j, '$.message.model') AS model,
-       CASE WHEN json_type(j, '$.message.usage') = 'OBJECT' THEN json_extract(j, '$.message.usage') END AS usage,
-       json_type(j, '$.message.content') AS content_type,
-       -- The guard is inside the cast: a filter beside it is applied after
-       -- the cast on DuckDB 2.0, which raises on string content.
-       CASE WHEN json_type(j, '$.message.content') = 'ARRAY'
-            THEN json_extract(j, '$.message.content')::JSON[] END AS blocks,
-       json_extract_string(j, '$.forkedFrom.sessionId') AS forked_from_session
-FROM parsed
-""".replace("{ts}", keys.utc_timestamp_sql("json_extract_string(j, '$.timestamp')"))
+       {uuid} AS uuid,
+       {parent} AS parent_uuid,
+       {subtype} AS subtype,
+       {prompt} AS prompt_id,
+       CAST(NULL AS VARCHAR) AS turn_id,   -- _TURN_SQL
+       CASE WHEN {cwd} = '/' THEN '/' ELSE NULLIF(rtrim({cwd}, '/'), '') END AS cwd,
+       {branch} AS git_branch,
+       {version} AS version,
+       {entrypoint} AS entrypoint,
+       COALESCE({meta} = 'true', FALSE) AS is_meta,
+       COALESCE({compact} = 'true', FALSE) AS is_compact,
+       {msg_id} AS msg_id,
+       {model} AS model,
+       CASE WHEN ft[1] = 'OBJECT' THEN json_extract(j, '$.message.usage') END AS usage,
+       ft[2] AS content_type,
+       -- The guard is inside the CASE: a filter beside it is applied after
+       -- the extraction on DuckDB 2.0. The wildcard path and not a cast to
+       -- JSON[], which held more memory; the path writes a null element as
+       -- JSON null, mapped back to NULL as the cast did.
+       CASE WHEN ft[2] = 'ARRAY'
+            THEN list_transform(json_extract(j, '$.message.content[*]'),
+                                lambda x: CASE WHEN x = 'null' THEN NULL ELSE x END) END AS blocks,
+       {forked} AS forked_from_session
+FROM read
+"""
+for _name, _path in {
+    "type": "$.type", "uuid": "$.uuid", "parent": "$.parentUuid", "subtype": "$.subtype", "prompt": "$.promptId",
+    "cwd": "$.cwd", "branch": "$.gitBranch", "version": "$.version", "entrypoint": "$.entrypoint",
+    "meta": "$.isMeta", "compact": "$.isCompactSummary", "msg_id": "$.message.id", "model": "$.message.model",
+    "forked": "$.forkedFrom.sessionId",
+}.items():
+    _ENTRY_SQL = _ENTRY_SQL.replace("{" + _name + "}", _field(_path))
+_ENTRY_SQL = (_ENTRY_SQL.replace("{paths}", ", ".join(f"'{p}'" for p in _ENTRY_PATHS))
+              .replace("{ts}", keys.utc_timestamp_sql(_field("$.timestamp"))))
+
+# A user entry states the prompt that started its turn; the entries after it
+# belong to that turn until the next one is stated (claim 16). A statement of
+# its own so the window sees three narrow columns: over the whole entry row it
+# held every line's JSON at once, more than 16 GB for one 3.3 GB transcript.
+_TURN_SQL = """
+UPDATE _cc_e SET turn_id = t.turn_id
+FROM (
+    SELECT unit_key, line_no, last_value(prompt_id IGNORE NULLS) OVER (
+               PARTITION BY unit_key ORDER BY line_no ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+           ) AS turn_id
+    FROM _cc_e
+) t
+WHERE t.unit_key = _cc_e.unit_key AND t.line_no = _cc_e.line_no AND t.turn_id IS NOT NULL
+"""
 
 _BLOCK_SQL = """
 CREATE OR REPLACE TEMP TABLE _cc_block AS
@@ -465,7 +516,7 @@ class ClaudeCodeAdapter:
                     # Nested agents are flat siblings in one directory.
                     row["parent_native_id"] = "/".join([*parts[:-1], f"agent-{parent_agent}"])
             info.append(row)
-        return (pa.concat_tables(lines) if lines else _RAW.empty_table(),
+        return (_bounded_batches(pa.concat_tables(lines), RAW_BATCH_BYTES) if lines else _RAW.empty_table(),
                 pa.Table.from_pylist(info, schema=_INFO),
                 pa.concat_tables(observed) if observed else _OBSERVED.empty_table())
 
@@ -474,6 +525,7 @@ class ClaudeCodeAdapter:
         with registered(conn, "_cc_raw", raw), registered(conn, "_cc_info", info), \
                 registered(conn, "_cc_obs", observed):
             conn.execute(_ENTRY_SQL)
+            conn.execute(_TURN_SQL)
             conn.execute(_BLOCK_SQL)
             conn.execute(_CUT_SQL)
             conn.execute(_USE_SQL)
@@ -489,6 +541,25 @@ class ClaudeCodeAdapter:
             # batch back, and the temp tables with it.
             for table in _TEMP_TABLES:
                 conn.execute(f"DROP TABLE IF EXISTS {table}")
+
+
+def _bounded_batches(table: pa.Table, max_bytes: int) -> pa.Table:
+    """The same rows in order, in record batches of at most `max_bytes` of lines.
+
+    DuckDB scans an Arrow table a record batch at a time, up to 2,048 rows per
+    vector, and a JSON function holds a parse of its whole vector (see
+    `_ENTRY_SQL`). A line larger than the bound is a batch of its own."""
+    sizes = pc.binary_length(table.column("raw")).to_pylist()
+    table = table.combine_chunks()
+    batches: list[pa.RecordBatch] = []
+    start = held = 0
+    for i, size in enumerate(sizes):
+        if i > start and held + (size or 0) > max_bytes:
+            batches.extend(table.slice(start, i - start).to_batches())
+            start, held = i, 0
+        held += size or 0
+    batches.extend(table.slice(start).to_batches())
+    return pa.Table.from_batches(batches, schema=table.schema)
 
 
 def _text(value: object) -> str | None:

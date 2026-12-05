@@ -528,6 +528,30 @@ class TestRepositoryObservation:
             ("pkg", "directory_name")]
 
 
+class TestMemory:
+    """Deleting this lets staging's memory grow with the number of JSON
+    functions over a line again. Each holds a parse of its whole input
+    vector, and with one per field (and a window over the whole entry row)
+    one 95 MB transcript needed more than 2 GB and a 3.3 GB one more than
+    100 GB (UAT, 2026-12-05). Calibrated with 4 threads on this fixture: the
+    adapter before the fix needed between 3 and 4 GB, the fixed one less than
+    600 MB."""
+
+    def test_large_tool_results_stage_under_a_bounded_memory(self, conn, projects):
+        lines = [h.prompt("u0", 0, "go")]
+        for i in range(400):
+            lines.append(h.assistant(f"a{i}", 1 + 2 * i, [h.tool_use(f"toolu_{i}", "Read", file_path="/x")],
+                                     msg_id=f"m{i}"))
+            lines.append(h.tool_result(f"r{i}", 2 + 2 * i, f"toolu_{i}", "x" * 100_000))
+        h.write_transcript(projects, h.root_relpath(), lines)
+        conn.execute("SET threads = 4")
+        conn.execute("SET memory_limit = '1500MB'")
+        result = _build(conn, projects)
+        assert (result.units_loaded, result.units_failed) == (1, 0)
+        assert conn.execute("SELECT count(*), sum(length(result_text)) FROM fact_tool_call").fetchone() == (
+            400, 400 * 100_000)
+
+
 class TestIncrementalOnRealFiles:
     """Deleting this lets a transcript that grew be skipped, or re-read with
     every row rewritten."""
