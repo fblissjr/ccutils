@@ -391,6 +391,9 @@ FROM _cc_info i LEFT JOIN stated s ON s.unit_key = i.unit_key
 
 # A directory is stated by the transcript (`cwd`); its repository is what the
 # lake run saw there. The branch is the transcript's own, stated per entry.
+# The remote is stripped again: a lake row written before the reader cut a
+# URL's user part at its last @ is carried forward as it was, and its slug was
+# read from what that left, so a remote that is dropped takes its slug along.
 _STAGE_WORKSPACE_SQL = """
 INSERT INTO stg.session_workspace (unit_key, ordinal, path, stated_by, git_root_path, repo_slug, git_remote,
                                    git_branch, event_count, first_seen_at)
@@ -410,9 +413,11 @@ observed AS (
 SELECT s.unit_key, s.ordinal, s.cwd,
        CASE WHEN o.path IS NOT NULL THEN 'cwd_and_lake_observation' ELSE 'cwd' END,
        CASE WHEN o.git_root_path = '/' THEN '/' ELSE NULLIF(rtrim(o.git_root_path, '/'), '') END,
-       o.repo_slug, o.git_remote, COALESCE(s.git_branch, o.observed_branch), s.event_count, s.first_seen_at
-FROM stated s LEFT JOIN observed o ON o.unit_key = s.unit_key AND o.path = s.cwd
-"""
+       CASE WHEN o.git_remote IS NULL OR o.clean_remote IS NOT NULL THEN o.repo_slug END,
+       o.clean_remote, COALESCE(s.git_branch, o.observed_branch), s.event_count, s.first_seen_at
+FROM stated s LEFT JOIN (SELECT *, {clean} AS clean_remote FROM observed) o
+    ON o.unit_key = s.unit_key AND o.path = s.cwd
+""".replace("{clean}", keys.sanitize_remote_sql("git_remote"))
 
 _TEMP_TABLES = ("_cc_e", "_cc_block", "_cc_cut", "_cc_use", "_cc_result", "_cc_event")
 
@@ -421,7 +426,8 @@ class ClaudeCodeAdapter:
     harness = vocab.CLAUDE_CODE
     record_source = "claude_code_jsonl"
     # 3: a user message's images are its payload (2026-12-05).
-    extractor_version = 3
+    # 4: a remote the lake holds is stripped again, to its last @ (2026-12-05).
+    extractor_version = 4
 
     def __init__(self, lake_base: Path | str):
         self.lake_base = Path(lake_base)

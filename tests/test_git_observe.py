@@ -113,12 +113,23 @@ class TestCredentialsStayInTheFile:
         ("ssh://git@git.example.com:2222/team/proj.git", "ssh://git.example.com:2222/team/proj.git", "team/proj"),
         ("git@git.example.com:team/proj.git", "git@git.example.com:team/proj.git", "team/proj"),
         ("/srv/git/proj.git", "/srv/git/proj.git", "git/proj"),
+        # A password may hold an @: the user part ends at the last one before the path.
+        ("https://dev:s3cret@x@git.example.com/team/proj.git", "https://git.example.com/team/proj.git", "team/proj"),
+        # git reads a quoted value without its quotes, escapes and comment.
+        ('"https://dev:s3cret@git.example.com/team/proj.git"', "https://git.example.com/team/proj.git", "team/proj"),
+        ('"https://dev:s3\\"cret@git.example.com/team/proj.git" ; note', "https://git.example.com/team/proj.git",
+         "team/proj"),
+        ("https://git.example.com/team/proj.git # note", "https://git.example.com/team/proj.git", "team/proj"),
+        # What is left is not a host: nothing is kept rather than a guess.
+        ("https://dev:s3c/ret@git.example.com/team/proj.git", None, None),
+        ("dev:s3cret@git.example.com:team/proj.git", None, None),
+        ('"https://dev:s3cret@git.example.com/team/proj.git', None, None),
     ])
     def test_user_and_password_are_dropped(self, tmp_path, url, kept, slug):
         repo = _repo(tmp_path / "proj", remotes={"origin": url})
         got = g.observe(str(repo))
         assert (got.git_remote, got.repo_slug) == (kept, slug)
-        assert "s3cret" not in repr(got) and "ghp_tokenonly" not in repr(got)
+        assert "s3c" not in repr(got) and "ghp_tokenonly" not in repr(got)
 
 
 class TestNothingUnsafe:

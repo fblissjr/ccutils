@@ -518,6 +518,19 @@ class TestRepositoryObservation:
             "SELECT project_name, project_source, project_root_path FROM semantic_session").fetchall() == [
             ("proj", "git_remote", h.CWD)]
 
+    @pytest.mark.parametrize("remote, slug, kept", [
+        ("https://s3cret@x@git.example.com/team/Proj.git", "team/Proj", ("https://git.example.com/team/Proj.git",
+                                                                           "team/Proj")),
+        ("dev:s3cret@git.example.com:team/Proj.git", "dev:s3cret@git.example.com:team/Proj", (None, None)),
+    ])
+    def test_a_credential_the_lake_kept_does_not_reach_the_warehouse(self, conn, projects, remote, slug, kept):
+        """A lake run before the reader cut at the last @ stored what it
+        left, and the lake carries a row forward once the directory is gone."""
+        seen = git_observe.Observation(h.CWD, remote, slug, "main")
+        h.write_transcript(projects, h.root_relpath(), [h.prompt("u1", 1, "go", cwd=h.CWD)])
+        _build(conn, projects, observe=lambda directory: seen)
+        assert conn.execute("SELECT git_remote, repo_slug FROM bridge_session_workspace").fetchall() == [kept]
+
     def test_no_observation_is_a_directory_and_nothing_more(self, conn, projects):
         h.write_transcript(projects, h.root_relpath(), [h.prompt("u1", 1, "go", cwd=h.CWD + "/src/pkg")])
         _build(conn, projects, observe=lambda directory: None)

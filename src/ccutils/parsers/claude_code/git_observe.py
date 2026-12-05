@@ -38,7 +38,16 @@ GIT_DIR = ".git"
 
 _SECTION = re.compile(r'^\s*\[\s*([A-Za-z0-9.-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\]')
 _URL = re.compile(r"^\s*url\s*=\s*(.*?)\s*$", re.I)
-_SCHEME_URL = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:[^/@]*@)?(.*)$")
+# The user part of a URL runs to the LAST @ before the path: a password can
+# hold an @. Greedy, so it backtracks to that one.
+_SCHEME_URL = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:[^/?#]*@)?(.*)$")
+# What is left must be a host, an optional port and a path; `user:pa/ss@host`
+# leaves `user:pa`, which is not.
+_CLEAN_SCHEME_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://(?:[^/?#:@\[]*|\[[^\]/?#@]*\])(?::[0-9]*)?(?:[/?#].*)?$")
+# Kept as written though it holds an @: a local path, or `user@host:path`,
+# whose user is an SSH login and cannot carry a password.
+_KEPT_AS_WRITTEN = re.compile(r"^(?:[/.~]|[A-Za-z0-9._-]+@[^@/:]+:)")
+_CONFIG_ESCAPES = {'"': '"', "\\": "\\", "n": "\n", "t": "\t", "b": "\b"}
 _SCP_LIKE = re.compile(r"^(?:[^@/:]+@)?([^/:]+):(?!/)(.+)$")
 
 
@@ -75,14 +84,43 @@ def _is_real_dir(path: Path) -> bool:
         return False
 
 
-def sanitize_remote(url: str) -> str:
-    """A remote URL with no user and no password. `git@host:path` keeps its
-    conventional user: that form cannot carry a secret."""
+def sanitize_remote(url: str) -> str | None:
+    """A remote URL with no user and no password, or None when what is left
+    cannot be shown to be free of one. `git@host:path` keeps its
+    conventional user: that form cannot carry a secret. The SQL form is
+    `warehouse/keys.py::sanitize_remote_sql`; a test holds the two equal."""
     url = url.strip()
     scheme = _SCHEME_URL.match(url)
     if scheme:
-        return f"{scheme.group(1)}://{scheme.group(2)}"
-    return url
+        kept = f"{scheme.group(1)}://{scheme.group(2)}"
+        return kept if _CLEAN_SCHEME_URL.match(kept) else None
+    return url if "@" not in url or _KEPT_AS_WRITTEN.match(url) else None
+
+
+def config_value(raw: str) -> str | None:
+    """A git config value as git reads it: quotes removed, escapes resolved,
+    a comment outside quotes dropped. None when a quote is left open or an
+    escape is one git refuses."""
+    out: list[str] = []
+    quoted = False
+    i = 0
+    while i < len(raw):
+        c = raw[i]
+        if c == "\\":
+            escaped = _CONFIG_ESCAPES.get(raw[i + 1]) if i + 1 < len(raw) else None
+            if escaped is None:
+                return None
+            out.append(escaped)
+            i += 2
+            continue
+        if c == '"':
+            quoted = not quoted
+        elif c in ";#" and not quoted:
+            break
+        else:
+            out.append(c)
+        i += 1
+    return None if quoted else "".join(out).strip()
 
 
 def repo_slug(remote: str) -> str | None:
@@ -109,8 +147,9 @@ def _remotes(config: str) -> dict[str, str]:
             current = section.group(2) if section.group(1).lower() == "remote" else None
             continue
         url = _URL.match(line)
-        if url and current is not None and current not in remotes and url.group(1):
-            remotes[current] = url.group(1)
+        value = config_value(url.group(1)) if url else None
+        if value and current is not None and current not in remotes:
+            remotes[current] = value
     return remotes
 
 

@@ -178,7 +178,8 @@ def _literal(value: str) -> str:
 class AntigravityAdapter:
     harness = vocab.ANTIGRAVITY
     record_source = "antigravity_conversation_db"
-    extractor_version = 1
+    # 2: a remote's user part runs to its last @, and one left unclear is NULL (2026-12-05).
+    extractor_version = 2
 
     def __init__(self, lake_base: Path | str):
         self.lake_base = Path(lake_base)

@@ -112,9 +112,21 @@ def utc_timestamp_sql(text: str) -> str:
 
 
 def sanitize_remote_sql(remote: str) -> str:
-    """A git remote with no user and no password, the SQL form of
+    """A git remote with no user and no password, or NULL when what is left
+    cannot be shown to be free of one: the SQL form of
     `parsers.claude_code.git_observe.sanitize_remote` (a test holds the two
-    equal). Everything before the `@` of a `scheme://` URL goes: a token can
-    sit there alone, with no password after it. `git@host:path` is kept, since
-    that form cannot carry a secret."""
-    return f"regexp_replace(trim({remote}), '^([A-Za-z][A-Za-z0-9+.-]*)://[^/@]*@', '\\1://')"
+    equal, and the patterns are its). Everything before the last `@` ahead of
+    a `scheme://` URL's path goes: a token can sit there alone, and a
+    password can hold an `@`. `git@host:path` is kept, since that form
+    cannot carry a secret."""
+    from ccutils.parsers.claude_code import git_observe as g
+
+    def lit(pattern: re.Pattern) -> str:
+        return "'" + pattern.pattern.replace("'", "''") + "'"
+
+    trimmed = f"trim({remote})"
+    kept = f"regexp_replace({trimmed}, {lit(g._SCHEME_URL)}, '\\1://\\2')"
+    return (f"CASE WHEN regexp_matches({trimmed}, {lit(g._SCHEME_URL)}) "
+            f"THEN CASE WHEN regexp_matches({kept}, {lit(g._CLEAN_SCHEME_URL)}) THEN {kept} END "
+            f"WHEN NOT contains({trimmed}, '@') OR regexp_matches({trimmed}, {lit(g._KEPT_AS_WRITTEN)}) "
+            f"THEN {trimmed} END")

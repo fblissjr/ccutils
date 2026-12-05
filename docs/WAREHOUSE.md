@@ -294,8 +294,15 @@ The directory comes from a transcript, which is untrusted input, so the look
   submodule) is followed only when it points inside a directory named
   `.git`, so it cannot be aimed at some other file called `config`.
 - Reads are bounded.
-- A remote's user and password are dropped before anything is written. Both
-  harnesses' remotes go through the same rule.
+- A remote's user and password are dropped before anything is written: the
+  config value is read as git reads it (quotes, escapes, a trailing
+  comment), and a URL's user part runs to the last `@` before its path,
+  since a password can hold one. A remote whose remainder is not a plain
+  host, or a form with an `@` that is neither `user@host:path` nor a local
+  path, is NULL, with its slug. Both harnesses' remotes go through the same
+  rule (`keys.sanitize_remote_sql` shares the reader's patterns), and the
+  Claude Code adapter applies it again to what the lake holds, since a lake
+  row is carried forward as an older run wrote it.
 
 `tests/test_git_observe.py` holds each. `--no-repo-read` turns the look off.
 A directory with no repository gets no row, and an earlier observation of it

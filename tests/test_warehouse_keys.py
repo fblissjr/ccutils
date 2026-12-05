@@ -124,10 +124,15 @@ class TestRemotesCarryNoCredential:
         "https://git.example.com/team/proj",
         "  https://dev:pw@git.example.com/a/b  ",
         "/srv/git/proj.git",
+        "https://dev:s3cret@x@git.example.com/team/proj.git",
+        "https://dev:s3c/ret@git.example.com/team/proj.git",
+        "dev:s3cret@git.example.com:team/proj.git",
+        "https://[::1]:8080/team/proj",
+        "~/repos/a@b.git",
     ])
     def test_sql_equals_python_and_nothing_before_the_at_survives(self, conn, remote):
         from ccutils.parsers.claude_code.git_observe import sanitize_remote
 
-        got = conn.execute(f"SELECT {keys.sanitize_remote_sql('?')}", [remote]).fetchone()[0]
+        got = conn.execute(f"SELECT {keys.sanitize_remote_sql('r')} FROM (SELECT ? AS r)", [remote]).fetchone()[0]
         assert got == sanitize_remote(remote)
-        assert "s3cret" not in got and "ghp_tokenonly" not in got and "pw@" not in got
+        assert got is None or not any(s in got for s in ("s3c", "ghp_tokenonly", "pw@", "x@"))
