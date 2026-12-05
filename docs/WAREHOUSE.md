@@ -161,8 +161,10 @@ order.
 
 An entry or step is never split into rows the source does not state, and
 never merged. A Claude Code thinking block is an event with thinking and no
-text; an Antigravity response is one event with both. A consumer reads the
-columns, and `event_kind` says what the row is.
+text; an Antigravity response is one event with both. A Claude Code user
+message is its text and image blocks together: `text` is the text blocks and
+`payload_json` the image blocks as stated. A consumer reads the columns, and
+`event_kind` says what the row is.
 
 Event kinds are a small shared vocabulary (`warehouse/vocab.py`):
 `user_message`, `assistant_message`, `thinking`, `tool_call`, `tool_result`

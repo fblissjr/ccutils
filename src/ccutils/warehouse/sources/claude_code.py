@@ -188,7 +188,8 @@ SELECT b.unit_key, b.line_no, b.bi AS sub,
 FROM _cc_block b WHERE b.type = 'assistant'
 UNION ALL
 -- A user entry's own words: its string content, or its text and image
--- blocks together as one message at the first of them.
+-- blocks together as one message at the first of them. The text is the
+-- text blocks; the images, as stated and in order, are the payload.
 SELECT e.unit_key, e.line_no,
        CASE WHEN e.content_type = 'ARRAY' THEN CAST(list_position(list_transform(
                 e.blocks, lambda x: json_extract_string(x, '$.type') IN ('text', 'image')), TRUE) - 1 AS INTEGER)
@@ -197,7 +198,9 @@ SELECT e.unit_key, e.line_no,
        CASE WHEN e.is_compact THEN 'compact_summary' END AS native_subtype, 'user' AS actor,
        CASE WHEN e.content_type = 'VARCHAR' THEN json_extract_string(e.j, '$.message.content')
             ELSE {entry_text} END AS text,
-       NULL AS thinking_text, FALSE AS has_thinking, NULL AS payload_json
+       NULL AS thinking_text, FALSE AS has_thinking,
+       CAST(NULLIF(list_filter(e.blocks, lambda x: json_extract_string(x, '$.type') = 'image'), []) AS VARCHAR)
+           AS payload_json
 FROM _cc_e e
 WHERE e.ts IS NOT NULL AND e.type = 'user'
   AND (e.content_type = 'VARCHAR'
@@ -366,7 +369,8 @@ _TEMP_TABLES = ("_cc_e", "_cc_block", "_cc_cut", "_cc_use", "_cc_result", "_cc_e
 class ClaudeCodeAdapter:
     harness = vocab.CLAUDE_CODE
     record_source = "claude_code_jsonl"
-    extractor_version = 2
+    # 3: a user message's images are its payload (2026-12-05).
+    extractor_version = 3
 
     def __init__(self, lake_base: Path | str):
         self.lake_base = Path(lake_base)

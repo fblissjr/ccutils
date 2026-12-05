@@ -219,6 +219,24 @@ class TestEvents:
         _build(conn, projects)
         assert _events(conn, h.root_relpath()) == [("L1.0", "user_message", "look at\nthis")]
 
+    def test_the_images_of_a_user_message_are_on_its_row(self, conn, projects):
+        """An image the user pasted is part of what they said. It was once
+        dropped: the row held the text and nothing said an image was there
+        (UAT, 2026-12-05)."""
+        image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}
+        h.write_transcript(projects, h.root_relpath(), [
+            h.prompt("u1", 1, [image, image, {"type": "text", "text": "what is this"}]),
+            h.prompt("u2", 2, [image]),
+            h.prompt("u3", 3, "words only"),
+        ])
+        _build(conn, projects)
+        rows = _events(conn, h.root_relpath(), "native_event_id, text, payload_json")
+        assert [(r[0], r[1], r[2] and json.loads(r[2])) for r in rows] == [
+            ("L1.0", "what is this", [image, image]),
+            ("L2.0", None, [image]),
+            ("L3.0", "words only", None),
+        ]
+
     def test_times_are_utc(self, conn, projects):
         entry = h.prompt("u1", 1, "go")
         entry["timestamp"] = "2026-05-06T09:00:01.500+02:00"
