@@ -53,7 +53,8 @@ def warehouse_cmd():
     help="Store no thinking text. Units loaded with it are read again, so text already stored is removed.",
 )
 @click.option("--batch-mb", type=click.IntRange(min=1), default=wh_build.DEFAULT_BATCH_BYTES // (1024 * 1024),
-              show_default=True, help="Megabytes read into memory per batch.")
+              show_default=True, help="Megabytes of transcripts loaded per batch. Staging needs "
+                   "several times this in memory; a larger transcript is a batch of its own.")
 @click.option(
     "--archive", is_flag=True,
     help="First archive this machine's harnesses into the lake (what `ccutils lake all --decode` does), "

@@ -307,7 +307,7 @@ lake base.
 | `--lake DIR` | The lake base to build from, every machine in it |
 | `--harness NAME` | Build one harness; the other's rows are left as they are |
 | `--no-thinking` | Store no thinking text, and re-read what was loaded with it so stored text is removed |
-| `--batch-mb N` | Megabytes read into memory per batch |
+| `--batch-mb N` | Megabytes of transcripts loaded per batch. Staging needs several times that in memory, and a transcript larger than it is a batch of its own, so the largest transcript sets the peak |
 | `--archive` | First archive this machine's harnesses into the lake, as `ccutils lake all --decode` does |
 | `--machine`, `--claude-home`, `--gemini-home`, `--no-repo-read` | With `--archive`: what to archive, and under which name |
 
