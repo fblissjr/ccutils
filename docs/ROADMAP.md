@@ -326,19 +326,12 @@ Found while building phase 0 (2026-09-22) or on the first default-root run
   `writer.snapshot_sqlite` would cost little. A read error now names its database (`tests/failure_messages.py` prints
   every failure's message in full; pytest's summary line dropped it for a
   long test id).
-- **`TestStepFieldReadings` fails whenever one conversation is in its sample.**
-  Diagnosed 2026-12-05 from the message the summary now keeps
-  (`response text: 661 of 665 agree`). Part way through, one hub
-  conversation's response text names its brain directory under another
-  conversation id, which no conversation and no brain directory on disk
-  has; the transcript line for the same step names the conversation's own
-  directory, and the texts are otherwise equal. The canary reads every
-  twelfth database by size, so whether that conversation is sampled moves as
-  others grow, which is why it looked intermittent. Undecided: whether the
-  comparison treats a brain path as the conversation's own (and the claim
-  says so), and whether the sample is chosen by a hash of the id, so it does
-  not move. `TestFilenameIsTheConversationId` failed once the same day,
-  before messages were kept; its cause is unknown.
+- **`TestFilenameIsTheConversationId` failed once on 2026-12-05**, before a
+  failure's message was kept; its cause is unknown. The other canary that
+  failed that day, `TestStepFieldReadings`, was a brain path the transcript
+  rewrites (`docs/ANTIGRAVITY_CONTRACT.md` claim 17) in a conversation a
+  size-ranked sample moved in and out of; it now compares such paths as equal
+  and samples by a hash of the id.
 - **`implicit/*.pb` is archived without knowing what it is.** 46 encrypted
   files whose uuids match no conversation; the language server prunes them.
   Phase 1b may reveal them, or they stay a labelled unknown.

@@ -20,9 +20,11 @@ smaller than the event's inverse rate.
 from __future__ import annotations
 
 import collections
+import hashlib
 import json
 import math
 import random
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -734,15 +736,32 @@ class TestStepCreationTimeIsStated:
 
 # Every reading the shaped layer makes (parsers/antigravity/shaped.py) against
 # what the brain transcript states for the same step, joined as in claim 6.
-# A sample of the databases: the readings are per-field facts, not rare
+# A small sample of the databases: the readings are per-field facts, not rare
 # events, and the full scan (scripts under internal/antigravity_audit_2026-11-20)
-# agreed with the sample. Equal where the transcript states the value as is;
-# contained where the transcript wraps it. Run with -s for the counts.
-READING_SAMPLE_EVERY = 12
+# agreed with the sample. It is chosen by a hash of the conversation id, so a
+# conversation is in it or out of it whatever the others do. Equal where the
+# transcript states the value as is; contained where the transcript wraps it.
+# Run with -s for the counts.
+READING_SAMPLE_SIZE = 24
 MIN_EQUAL = 0.999          # type, source, response text, thinking, token counts
 MIN_CONTAINED = 0.98       # user, system and checkpoint text inside the line's content
 MIN_TOOL_OUTPUT = 0.90     # the transcript truncates some tool output (claim 6)
 MIN_STATUS = 0.95          # a line can be written before the step's last status
+
+
+def reading_sample(dbs: list[Path]) -> list[Path]:
+    return sorted(dbs, key=lambda p: (hashlib.sha256(p.stem.encode()).hexdigest(), str(p)))[:READING_SAMPLE_SIZE]
+
+
+# The transcript writes a brain directory under the conversation's own id
+# where a step's text can name another (claim 17).
+_BRAIN_DIR = re.compile(r"/brain/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/")
+
+
+def _same_text(stated: str | None, written: str | None) -> bool:
+    if stated is None or written is None:
+        return stated == written
+    return _BRAIN_DIR.sub("/brain/<id>/", stated) == _BRAIN_DIR.sub("/brain/<id>/", written)
 
 
 def reading_comparisons(step: dict, line: dict) -> list[tuple[str, bool]]:
@@ -758,9 +777,9 @@ def reading_comparisons(step: dict, line: dict) -> list[tuple[str, bool]]:
     content = line.get("content") or ""
     if step["step_type"] == shaped.PLANNER_RESPONSE and not cleared:
         if step["text"] is not None or line.get("content"):
-            out.append(("response text", step["text"] == line.get("content")))
+            out.append(("response text", _same_text(step["text"], line.get("content"))))
         if step["thinking"] is not None or line.get("thinking"):
-            out.append(("thinking", step["thinking"] == line.get("thinking")))
+            out.append(("thinking", _same_text(step["thinking"], line.get("thinking"))))
     if step["step_type"] == shaped.USER_INPUT and step["text"] is not None:
         out.append(("wrapped text", step["text"] in content))
     if step["step_type"] in (shaped.SYSTEM_MESSAGE, shaped.CHECKPOINT) and step["text"] is not None and not cleared:
@@ -778,7 +797,7 @@ def reading_comparisons(step: dict, line: dict) -> list[tuple[str, bool]]:
 class TestStepFieldReadings:
     def test_corpus_holds(self, dbs):
         from ccutils.parsers.antigravity import shaped
-        sample = sorted(dbs, key=lambda p: p.stat().st_size)[::READING_SAMPLE_EVERY]
+        sample = reading_sample(dbs)
         seen: collections.Counter = collections.Counter()
         agree: collections.Counter = collections.Counter()
         unnamed: collections.Counter = collections.Counter()
@@ -834,6 +853,31 @@ class TestStepFieldReadings:
         tool = dict(step, step_type=shaped.GENERIC, status=3, tool_output="out")
         assert ("tool output", True) in reading_comparisons(tool, dict(line, type="GENERIC", content="Output:\nout\n"))
         assert ("tool output", False) in reading_comparisons(tool, dict(line, type="GENERIC", content="cut"))
+
+    def test_a_brain_path_names_the_conversation_in_the_transcript(self):
+        """The transcript writes a brain path under the conversation's own id
+        where the step's text names another; the rest of the text is equal."""
+        from ccutils.parsers.antigravity import shaped
+        theirs = "see /x/.gemini/antigravity/brain/04315f20-0c2b-4fc9-82ac-a2bfff10e644/plan.md"
+        ours = "see /x/.gemini/antigravity/brain/47c3426c-e814-42be-be48-1f080d279129/plan.md"
+        step = dict.fromkeys(("tool_output", "input_tokens", "output_tokens", "cache_read_tokens"), None)
+        step.update(step_type=shaped.PLANNER_RESPONSE, status=3, source=2, text=theirs, thinking=theirs)
+        line = {"type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE", "content": ours, "thinking": ours}
+        got = dict(reading_comparisons(step, line))
+        assert got["response text"] and got["thinking"]
+        line.update(content=ours.replace("plan.md", "other.md"))
+        assert not dict(reading_comparisons(step, line))["response text"]
+
+    def test_the_sample_is_small_and_does_not_move(self):
+        """A sample ranked by size moved as other conversations grew, so one
+        conversation's mismatch came and went between runs."""
+        paths = [Path(f"/s/conversations/{i:04x}-conv.db") for i in range(200)]
+        sample = reading_sample(paths)
+        assert len(sample) == READING_SAMPLE_SIZE
+        assert reading_sample(list(reversed(paths))) == sample
+        grown = reading_sample(paths + [Path(f"/s/conversations/{i:04x}-new.db") for i in range(5)])
+        assert len(set(sample) - set(grown)) <= 5
+        assert set(reading_sample(paths[:3])) == set(paths[:3])
 
 
 # ---------------------------------------------------------------------------

@@ -423,7 +423,7 @@ in field 4 of the message in field 5.
 | `5.12` | execution id (a turn) | not stated there |
 | `5.20` | lineage: `.3` generation index, `.4` the conversation that owns the step | not stated there |
 | `19.2` | a user input's text; a cleared one keeps it only as the repeated parts `19.3[].1` | inside `content`, which wraps it |
-| `20.1`, `20.3` | a model response's text, and its thinking text as a separate field | `content` and `thinking`, equal on every line |
+| `20.1`, `20.3` | a model response's text, and its thinking text as a separate field | `content` and `thinking`, equal on every line apart from a brain directory's id (below) |
 | `114.1`, `30.5` | a system message's text; a checkpoint's summary | inside `content` |
 | `24.3.2` | an error's message | `error`, equal |
 | `140.2.1` | a tool step's output text | inside `content` on most; the transcript truncates some |
@@ -432,6 +432,12 @@ in field 4 of the message in field 5.
   one: some conversations open with a prefix of another's steps
   (`antigravity_steps.is_inherited` counts them). That is this harness's
   fork cut, and it is stated.
+- A brain directory path in a response's text can name a conversation id
+  that no conversation and no brain directory on disk has, while the
+  transcript line for the same step names the conversation's own directory
+  under `brain/<id>/`. Seen 2026-12-05 in one hub conversation, from part way
+  through it; why the app stated another id is not known. The comparison
+  treats a brain directory under any id as the same text.
 - Not read yet, though located by the audit: a command's exit code (inside
   the typed payload at `140.2.6`), the model id string and per-generation
   timings in `gen_metadata`, and the conversation's stated root. Field
@@ -439,8 +445,9 @@ in field 4 of the message in field 5.
   and become claims here when something reads them.
 - Consequence: the shaped layer reads these fields and no others, and reads
   an absent field as NULL, never as 0 or an empty string.
-- Canary: `TestStepFieldReadings`, on a sample of the databases with a floor
-  per reading; `-s` prints the counts. The full scan agreed with the sample.
+- Canary: `TestStepFieldReadings`, on a small sample of the databases chosen
+  by a hash of the conversation id (`READING_SAMPLE_SIZE`), with a floor per
+  reading; `-s` prints the counts. The full scan agreed with a sample.
 
 ## 18. A tool call and its result are one step
 
