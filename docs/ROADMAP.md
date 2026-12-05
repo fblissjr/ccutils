@@ -91,7 +91,12 @@ against; where it stands is as of 2026-11-23, on one machine's data.
   text and restoring it brings it back. Found and fixed: a user message's
   pasted images were dropped from its row; staging needed memory in
   proportion to its JSON functions (a 3.3 GB agent transcript failed at
-  100 GB); a test wrote the developer's real lake base. The scripts are not
+  100 GB); a test wrote the developer's real lake base. Then the whole
+  corpus of the machine (4,214 transcripts, 19 GB): the lake wrote every
+  unit with no error, the build loaded every unit with none failing (peak
+  set by the 3.3 GB transcript), and per-session line, state-line, tool
+  call, thinking, usage and output-token counts equal a raw re-count in
+  every session but the one still being written. The scripts are not
   tracked; the method is in the `etl-dev` skill, "Checking a change on real
   data".
 - **Not done, and it matters:** nothing has met the second machine's data.
