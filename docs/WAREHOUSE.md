@@ -298,7 +298,8 @@ The directory comes from a transcript, which is untrusted input, so the look
   config value is read as git reads it (quotes, escapes, a trailing
   comment), and a URL's user part runs to the last `@` before its path,
   since a password can hold one. A remote whose remainder is not a plain
-  host, or a form with an `@` that is neither `user@host:path` nor a local
+  host or still holds an `@` (a `?` or `#` inside a password ends the host
+  early), or a form with an `@` that is neither `user@host:path` nor a local
   path, is NULL, with its slug. Both harnesses' remotes go through the same
   rule (`keys.sanitize_remote_sql` shares the reader's patterns), and the
   Claude Code adapter applies it again to what the lake holds, since a lake

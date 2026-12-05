@@ -127,6 +127,8 @@ class TestRemotesCarryNoCredential:
         "https://dev:s3cret@x@git.example.com/team/proj.git",
         "https://dev:s3c/ret@git.example.com/team/proj.git",
         "dev:s3cret@git.example.com:team/proj.git",
+        "https://dev:123?s3cret@git.example.com/team/proj.git",
+        "https://s3c#ret@git.example.com/team/proj.git",
         "https://[::1]:8080/team/proj",
         "~/repos/a@b.git",
     ])

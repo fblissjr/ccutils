@@ -123,6 +123,10 @@ class TestCredentialsStayInTheFile:
         # What is left is not a host: nothing is kept rather than a guess.
         ("https://dev:s3c/ret@git.example.com/team/proj.git", None, None),
         ("dev:s3cret@git.example.com:team/proj.git", None, None),
+        # A ? or # in a password ends the host where the URL's own would:
+        # any @ left after stripping means a secret may still be in it.
+        ("https://dev:123?s3cret@git.example.com/team/proj.git", None, None),
+        ('"https://s3c#ret@git.example.com/team/proj.git"', None, None),  # unquoted, # starts a comment
         ('"https://dev:s3cret@git.example.com/team/proj.git', None, None),
     ])
     def test_user_and_password_are_dropped(self, tmp_path, url, kept, slug):

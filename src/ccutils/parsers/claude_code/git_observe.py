@@ -41,9 +41,11 @@ _URL = re.compile(r"^\s*url\s*=\s*(.*?)\s*$", re.I)
 # The user part of a URL runs to the LAST @ before the path: a password can
 # hold an @. Greedy, so it backtracks to that one.
 _SCHEME_URL = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:[^/?#]*@)?(.*)$")
-# What is left must be a host, an optional port and a path; `user:pa/ss@host`
-# leaves `user:pa`, which is not.
-_CLEAN_SCHEME_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://(?:[^/?#:@\[]*|\[[^\]/?#@]*\])(?::[0-9]*)?(?:[/?#].*)?$")
+# What is left must be a host, an optional port and a path with no @ in any
+# of them. A /, ? or # inside a password ends the host where the URL's own
+# would (`user:123?pw@host` reads as host, port and query), so an @ that is
+# left means a secret may be too.
+_CLEAN_SCHEME_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://(?:[^/?#:@\[]*|\[[^\]/?#@]*\])(?::[0-9]*)?(?:[/?#][^@]*)?$")
 # Kept as written though it holds an @: a local path, or `user@host:path`,
 # whose user is an SSH login and cannot carry a password.
 _KEPT_AS_WRITTEN = re.compile(r"^(?:[/.~]|[A-Za-z0-9._-]+@[^@/:]+:)")
