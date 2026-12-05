@@ -10,6 +10,10 @@ from pathlib import Path
 import pytest
 import webbrowser
 
+# Every failure's message in full at the end of the run, which pytest's
+# one-line summary drops for a long test id (failure_messages.py).
+pytest_plugins = ["failure_messages"]
+
 # The developer's home, from the password database: unlike `Path.home()` it
 # does not follow `HOME`, which `no_real_home` points elsewhere for every
 # test. Only the corpus canaries may read it.

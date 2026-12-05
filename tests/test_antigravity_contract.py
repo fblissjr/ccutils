@@ -58,9 +58,74 @@ def dbs():
     return found
 
 
+class _NamedCursor(sqlite3.Cursor):
+    """A cursor whose errors name its database: SQLite's do not."""
+
+    def _named(self, call, *args):
+        try:
+            return call(*args)
+        except sqlite3.DatabaseError as e:
+            raise type(e)(f"{getattr(self.connection, 'path', '?')}: {e}") from e
+
+    def execute(self, *args):
+        return self._named(super().execute, *args)
+
+    def __next__(self):
+        return self._named(super().__next__)
+
+    def fetchone(self):
+        return self._named(super().fetchone)
+
+    def fetchall(self):
+        return self._named(super().fetchall)
+
+
+class _NamedConnection(sqlite3.Connection):
+    path: Path
+
+    def cursor(self, factory=None):
+        return super().cursor(factory or _NamedCursor)
+
+    def execute(self, *args):
+        return self.cursor().execute(*args)
+
+
 def _ro(path: Path) -> sqlite3.Connection:
     # mode=ro as well: immutable=1 alone creates a file that is not there.
-    return sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+    conn = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True, factory=_NamedConnection)
+    conn.path = path
+    return conn
+
+
+class TestReadErrorsNameTheDatabase:
+    """Deleting this lets a canary fail on a read with no word of which file.
+
+    `immutable=1` reads skip the WAL and can meet a page the app is writing
+    (docs/ROADMAP.md). SQLite's error names no file, and a canary reads
+    hundreds, so the file is what says whether the app was writing it."""
+
+    def test_a_file_that_is_not_a_database(self, tmp_path):
+        bad = tmp_path / "not-a-db.db"
+        bad.write_bytes(b"x" * 4096)
+        with pytest.raises(sqlite3.DatabaseError, match="not-a-db.db"):
+            _ro(bad).execute("SELECT count(*) FROM steps").fetchone()
+
+    def test_a_page_damaged_partway_through_a_scan(self, tmp_path):
+        db = tmp_path / "torn.db"
+        conn = sqlite3.connect(db)
+        conn.execute("PRAGMA page_size = 4096")
+        conn.execute("CREATE TABLE steps (idx INTEGER, step_payload BLOB)")
+        conn.executemany("INSERT INTO steps VALUES (?, ?)", ((i, b"p" * 200) for i in range(2000)))
+        conn.commit()
+        conn.close()
+        with db.open("r+b") as f:  # a leaf page well past the first rows
+            f.seek(4096 * 40)
+            f.write(b"\xff" * 4096)
+        rows = _ro(db).execute("SELECT idx, step_payload FROM steps")
+        assert rows.fetchone()[0] == 0  # the damage is not met at once
+        with pytest.raises(sqlite3.DatabaseError, match="torn.db"):
+            for _ in rows:
+                pass
 
 
 def _ddl(conn) -> tuple[str, ...]:

@@ -321,13 +321,24 @@ Found while building phase 0 (2026-09-22) or on the first default-root run
 - **The contract canaries read the app's live files with `immutable=1`**,
   which the contract itself says ignores the WAL and can read a torn page
   during a checkpoint: they measure checkpointed state only, and could flake
-  while the app is writing. Reusing the lake's snapshot copy would fix both.
-  Seen 2026-12-05 with the hub's language server running: in two full-suite
-  runs a different canary failed each time (`TestStepFieldReadings`, then
-  `TestFilenameIsTheConversationId`); both passed alone and in two more full
-  runs. The error text was not captured, so the cause is unconfirmed. Copying
-  only the conversations modified in the last hour through
-  `writer.snapshot_sqlite` would cost little: few are written at once.
+  while the app is writing. Reusing the lake's snapshot copy would fix both;
+  copying only the conversations modified in the last hour through
+  `writer.snapshot_sqlite` would cost little. A read error now names its database (`tests/failure_messages.py` prints
+  every failure's message in full; pytest's summary line dropped it for a
+  long test id).
+- **`TestStepFieldReadings` fails whenever one conversation is in its sample.**
+  Diagnosed 2026-12-05 from the message the summary now keeps
+  (`response text: 661 of 665 agree`). Part way through, one hub
+  conversation's response text names its brain directory under another
+  conversation id, which no conversation and no brain directory on disk
+  has; the transcript line for the same step names the conversation's own
+  directory, and the texts are otherwise equal. The canary reads every
+  twelfth database by size, so whether that conversation is sampled moves as
+  others grow, which is why it looked intermittent. Undecided: whether the
+  comparison treats a brain path as the conversation's own (and the claim
+  says so), and whether the sample is chosen by a hash of the id, so it does
+  not move. `TestFilenameIsTheConversationId` failed once the same day,
+  before messages were kept; its cause is unknown.
 - **`implicit/*.pb` is archived without knowing what it is.** 46 encrypted
   files whose uuids match no conversation; the language server prunes them.
   Phase 1b may reveal them, or they stay a labelled unknown.
