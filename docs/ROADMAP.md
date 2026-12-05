@@ -1,6 +1,6 @@
 # Roadmap and open items
 
-Last updated: 2026-11-23
+Last updated: 2026-12-05
 
 This is the one git-tracked status board: what is built, the next concrete
 steps, every known defect or open question that has been found but not
@@ -80,6 +80,20 @@ against; where it stands is as of 2026-11-23, on one machine's data.
   cache and the memory and prompt-history imports are deleted. What v1 had
   that the warehouse does not yet is listed in `docs/WAREHOUSE.md`. The
   render formats (html, markdown) and the Claude.ai import are unchanged.
+- **UAT of the Claude Code path (2026-12-05).** One project's sessions of
+  the last 7 days (18 transcripts, 169 MB) through the lake, the warehouse
+  and both render formats, checked against a re-derivation from the raw
+  lines that imports nothing from ccutils: sessions, line and state-line
+  counts, events, every text, tool calls and errors, thinking, usage and
+  every token sum, subagent parentage and the project all agree. A no-op run
+  reads nothing; a build from a truncated copy followed by the full one is
+  identical row for row to a fresh build; `--no-thinking` removes stored
+  text and restoring it brings it back. Found and fixed: a user message's
+  pasted images were dropped from its row; staging needed memory in
+  proportion to its JSON functions (a 3.3 GB agent transcript failed at
+  100 GB); a test wrote the developer's real lake base. The scripts are not
+  tracked; the method is in the `etl-dev` skill, "Checking a change on real
+  data".
 - **Not done, and it matters:** nothing has met the second machine's data.
   Every rate in the contracts' new claims is one machine's.
 
@@ -101,9 +115,10 @@ In order:
    transcripts first.
 4. **Canaries** for the claims of 2026-11-23 (JSONL 14 to 18, Antigravity 21
    to 24). Every one says it has none.
-5. **The project skills.** `etl-dev`, `query-warehouse` and `release` under
-   `.claude/skills/` describe v1. The session that removed v1 could not
-   write there.
+5. **Staging memory, the rest of it.** `_RESULT_SQL` runs two windows and a
+   join over the full result blocks, and `_cc_e` holds every line's JSON and
+   block list; neither spills. Narrow them as `_TURN_SQL` narrowed the turn,
+   then lower `TestMemory`'s cap (`docs/WAREHOUSE.md`, "Known gaps").
 
 Then slices 6 and 8: files and commits; a scoped build, a generated guide
 and an audit over this schema.
@@ -211,9 +226,17 @@ Keychain item `Antigravity Safe Storage`; unverified here.
   permission mode, last prompt, cost state, worktree state and the rest.
 - **The warehouse file is about as large as the transcripts**
   (`docs/WAREHOUSE.md`, "Known gaps").
-- **`pydantic` is still a dependency and nothing imports it** since the v1
-  parser models went. Removing it is a manifest and lock change, left for a
-  session that can run `uv lock`.
+- **Staging a Claude Code transcript needs memory in proportion to the
+  largest transcript of a batch**, and DuckDB does not spill it. After the
+  fix of 2026-12-05 a 95 MB transcript stages in under 1 GB and the 3.3 GB
+  one builds at DuckDB's default limit but not under a 16 GB cap, so a
+  machine with less memory than that cannot load it. The unit fails loudly
+  and the rest loads. Next step 5.
+- **`ccutils warehouse build` never closes the Antigravity adapter**, so its
+  DuckDB spill directory (`ccutils-agy-*` under the temp dir) is removed only
+  at process exit, with a `ResourceWarning`. Not fixed: in-process garbage
+  collection removes it as soon as the adapter is dropped, so a test of the
+  CLI could not fail on it.
 - **No canary** for any claim added on 2026-11-23.
 
 ### Antigravity lake: known gaps
@@ -294,6 +317,12 @@ Found while building phase 0 (2026-09-22) or on the first default-root run
   which the contract itself says ignores the WAL and can read a torn page
   during a checkpoint: they measure checkpointed state only, and could flake
   while the app is writing. Reusing the lake's snapshot copy would fix both.
+  Seen 2026-12-05 with the hub's language server running: in two full-suite
+  runs a different canary failed each time (`TestStepFieldReadings`, then
+  `TestFilenameIsTheConversationId`); both passed alone and in two more full
+  runs. The error text was not captured, so the cause is unconfirmed. Copying
+  only the conversations modified in the last hour through
+  `writer.snapshot_sqlite` would cost little: few are written at once.
 - **`implicit/*.pb` is archived without knowing what it is.** 46 encrypted
   files whose uuids match no conversation; the language server prunes them.
   Phase 1b may reveal them, or they stay a labelled unknown.
